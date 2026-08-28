@@ -1,0 +1,81 @@
+# Agent Pager configuration.
+# Copy to config.yaml and edit. Any value may be overridden by an environment
+# variable (see below). Secrets should be provided via env or the token file,
+# not committed here.
+
+server:
+  # Bind to loopback by default. Change ONLY if you understand the exposure.
+  # For remote/phone access, prefer keeping this on 127.0.0.1 and proxying with
+  # `tailscale serve` (HTTPS, tailnet-only) — see README "Access over Tailscale".
+  # Binding to 0.0.0.0 or a Tailscale IP is supported but keep auth enabled.
+  host: 127.0.0.1
+  port: 8787
+
+auth:
+  enabled: true
+  # Leave `token` unset to auto-generate one on first run and persist it to
+  # `token_file` with 0600 permissions. Override at runtime with AGENT_PAGER_TOKEN.
+  token: null
+  token_file: ~/.agent-pager/token
+
+tmux:
+  # Only tmux sessions whose names start with one of these prefixes are managed.
+  session_prefixes:
+    - codex-
+    - claude-
+    - shell-
+  # Optional: use a dedicated tmux server socket (tmux -L <name>). null = default server.
+  socket_name: null
+
+detection:
+  poll_interval_ms: 1000   # how often to capture terminal output
+  quiet_period_ms: 750     # output must be stable this long before we analyze it
+  capture_lines: 150       # how many trailing lines to capture
+  idle_after_ms: 8000      # stable + no interaction this long => idle
+
+llm:
+  enabled: false           # Stage-2 analyzer. Off by default.
+  base_url: http://127.0.0.1:11434/v1   # any OpenAI-compatible endpoint
+  model: qwen2.5:7b
+  api_key: null            # override with AGENT_PAGER_LLM_API_KEY if the endpoint needs one
+  timeout_s: 30
+
+ntfy:
+  enabled: false                 # Push notifications via ntfy. Off by default.
+  server: https://ntfy.sh        # or your self-hosted ntfy base URL
+  topic: null                    # REQUIRED when enabled; pick an unguessable name
+  token: null                    # bearer token for a protected topic (override with env)
+  notify_on_idle: true           # also page when an agent finishes a turn and goes
+                                 # idle awaiting input (agents only; shells never fire)
+  priority: high                 # min | low | default | high | max
+  click_url: null                # optional URL opened when the push is tapped
+  timeout_s: 10
+
+audit:
+  enabled: true
+  file: ~/.agent-pager/audit.jsonl
+  retention_days: 30
+
+logging:
+  level: INFO
+  # Never logs secrets. Terminal buffers are logged as metadata only unless this is true.
+  log_terminal_content: false
+
+# Environment variable overrides:
+#   AGENT_PAGER_CONFIG        path to this file
+#   AGENT_PAGER_HOST          server.host
+#   AGENT_PAGER_PORT          server.port
+#   AGENT_PAGER_TOKEN         auth.token
+#   AGENT_PAGER_AUTH_ENABLED  "true"/"false"
+#   AGENT_PAGER_LLM_ENABLED   "true"/"false"
+#   AGENT_PAGER_LLM_BASE_URL  llm.base_url
+#   AGENT_PAGER_LLM_MODEL     llm.model
+#   AGENT_PAGER_LLM_API_KEY   llm.api_key
+#   AGENT_PAGER_TMUX_SOCKET   tmux.socket_name
+#   AGENT_PAGER_NTFY_ENABLED  "true"/"false"
+#   AGENT_PAGER_NTFY_SERVER   ntfy.server
+#   AGENT_PAGER_NTFY_TOPIC    ntfy.topic
+#   AGENT_PAGER_NTFY_TOKEN    ntfy.token
+#   AGENT_PAGER_NTFY_ON_IDLE  "true"/"false"
+#   AGENT_PAGER_NTFY_PRIORITY ntfy.priority
+#   AGENT_PAGER_NTFY_CLICK_URL ntfy.click_url

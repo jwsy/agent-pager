@@ -1,0 +1,114 @@
+#!/usr/bin/env bash
+#
+# Generic Agent Pager wrapper.
+#
+# Installed (via symlink) as ~/.local/bin/codex-pager and ~/.local/bin/claude-pager.
+# These are ADDITIONAL commands that sit alongside the real `codex`/`claude` on
+# your $PATH — they do not shadow them. Typing `claude` still runs the real
+# claude; type `claude-pager` when you want a paged, persistent session. It:
+#   1. resolves the REAL executable (strips the "-pager" suffix, e.g.
+#      claude-pager -> claude, and finds it on $PATH),
+#   2. creates a fresh, predictably named persistent tmux session, and
+#   3. attaches to it, running `<real> "$@"` with your arguments preserved exactly.
+#
+# Design choices:
+#   * Always creates a NEW session (unique -N suffix) rather than reattaching.
+#   * If already inside tmux, it execs the real binary directly (already persistent).
+#   * If there is no TTY, it starts the session detached and prints how to attach.
+#
+# Environment:
+#   AGENT_PAGER_TMUX_SOCKET   use `tmux -L <name>` (must match the server the
+#                             backend watches; leave unset for the default server)
+
+set -euo pipefail
+
+invoked="$(basename "$0")"
+# The real command is the invoked name minus the "-pager" suffix
+# (claude-pager -> claude). If invoked without the suffix, use it as-is.
+agent="${invoked%-pager}"
+
+# --- tmux command (optionally on a dedicated socket) ------------------------
+tmux_cmd=(tmux)
+if [[ -n "${AGENT_PAGER_TMUX_SOCKET:-}" ]]; then
+  tmux_cmd=(tmux -L "${AGENT_PAGER_TMUX_SOCKET}")
+fi
+
+# --- resolve the real executable -------------------------------------------
+resolve() {
+  local target="$1"
+  local cand
+  # Never resolve back to this wrapper (defensive: e.g. if a `claude` symlink to
+  # the wrapper also exists on $PATH).
+  local self_real
+  self_real="$(_realpath "$0")"
+
+  local IFS=:
+  for dir in $PATH; do
+    cand="$dir/$target"
+    if [[ -x "$cand" && ! -d "$cand" ]]; then
+      if [[ "$(_realpath "$cand")" != "$self_real" ]]; then
+        printf '%s\n' "$cand"
+        return 0
+      fi
+    fi
+  done
+  return 1
+}
+
+_realpath() {
+  if command -v realpath >/dev/null 2>&1; then
+    realpath "$1" 2>/dev/null || printf '%s\n' "$1"
+  else
+    # Portable fallback.
+    python3 - "$1" <<'PY'
+import os, sys
+print(os.path.realpath(sys.argv[1]))
+PY
+  fi
+}
+
+if ! real="$(resolve "$agent")"; then
+  echo "agent-pager: could not find the real '$agent' executable on \$PATH" >&2
+  echo "agent-pager: install '$agent' and make sure it is on your \$PATH" >&2
+  exit 127
+fi
+
+# --- if already inside tmux, just run the real binary ----------------------
+if [[ -n "${TMUX:-}" ]]; then
+  exec "$real" "$@"
+fi
+
+# --- build a fresh, unique session name ------------------------------------
+repo="$(basename "$PWD")"
+repo="$(printf '%s' "$repo" | tr -c 'A-Za-z0-9_-' '-' | sed -E 's/^-+|-+$//g')"
+[[ -z "$repo" ]] && repo="dir"
+hash="$(printf '%s' "$PWD" | shasum | cut -c1-6)"
+
+base="${agent}-${repo}-${hash}"
+session="$base"
+n=1
+while "${tmux_cmd[@]}" has-session -t "$session" 2>/dev/null; do
+  n=$((n + 1))
+  session="${base}-${n}"
+done
+
+# Build a safely-quoted command string for tmux to run.
+cmd="$(printf '%q ' "$real" "$@")"
+
+"${tmux_cmd[@]}" new-session -d -s "$session" -c "$PWD" "$cmd"
+
+# Survivability: keep the pane around after the agent exits (so a crash leaves a
+# readable dead pane instead of the session silently vanishing), and stop the
+# tmux server from quitting when its last session ends. Both are best-effort;
+# a tmux too old to know an option must not fail the launch.
+"${tmux_cmd[@]}" set-option -s  exit-empty off              2>/dev/null || true
+"${tmux_cmd[@]}" set-option -t "$session" remain-on-exit on 2>/dev/null || true
+
+echo "agent-pager: started tmux session '$session' running: $real $*" >&2
+
+if [[ -t 1 ]]; then
+  exec "${tmux_cmd[@]}" attach-session -t "$session"
+else
+  echo "agent-pager: no TTY; session is running detached." >&2
+  echo "agent-pager: attach with: ${tmux_cmd[*]} attach -t $session" >&2
+fi
