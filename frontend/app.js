@@ -19,6 +19,8 @@ const store = {
 let termPinned = true;      // is the terminal scrolled to the bottom?
 let termPaused = false;     // has the user paused live updates?
 let termPending = null;     // latest {html, text} buffered while held back
+let keysPage = 0;           // which keypad carousel page the user last viewed
+let shownMenuKey = null;    // identity of the arrow-menu we last auto-switched pages for
 
 function setTerminalContent(term, html, text) {
   if (html != null) term.innerHTML = html;
@@ -98,6 +100,16 @@ async function sendText(id, text) {
 async function sendKey(id, key) {
   try { await api.sendKey(id, key); toast(key); }
   catch (e) { handleError(e); }
+}
+
+async function killSession(id) {
+  // Destructive: confirm first. Kills the whole tmux session (clears a dead pane).
+  if (!confirm("Terminate this session? The tmux session will be closed.")) return;
+  try {
+    await api.killSession(id);
+    toast("Session terminated");
+    location.hash = "#/sessions";
+  } catch (e) { handleError(e); }
 }
 
 function handleError(e) {
@@ -200,8 +212,11 @@ function renderSessions() {
 }
 
 function composer(id) {
+  // A free-text reply to the agent: enable the platform's normal typing help
+  // (autocorrect, sentence capitalization, QuickType suggestions, spellcheck).
+  // (The token field deliberately turns these off — a reply is prose, not a secret.)
   const input = el("input", { type: "text", placeholder: "Type a response…", enterkeyhint: "send",
-    autocapitalize: "off", autocorrect: "off" });
+    autocapitalize: "sentences", autocorrect: "on", autocomplete: "on", spellcheck: "true" });
   const send = () => { const v = input.value; input.value = ""; sendText(id, v); };
   input.addEventListener("keydown", (e) => { if (e.key === "Enter") send(); });
   return el("div", { class: "composer" }, [
@@ -222,17 +237,23 @@ const KEY_PAGES = [
     { label: "Enter", kind: "key", value: "Enter" },
     { label: "Esc", kind: "key", value: "Escape" },
   ],
+  // Navigation page for arrow-driven menus — includes Enter/Esc so you can
+  // navigate, confirm, and cancel without swiping back to page one.
   [
     { label: "⇧Tab", kind: "key", value: "BTab" },
     { label: "↑", kind: "key", value: "Up" },
     { label: "↓", kind: "key", value: "Down" },
     { label: "Tab", kind: "key", value: "Tab" },
+    { label: "Enter", kind: "key", value: "Enter" },
+    { label: "Esc", kind: "key", value: "Escape" },
   ],
 ];
 
 // Every key value the keypad can send — used to decide which detected choices
 // map onto an existing key (highlight) vs. need their own button (fallback).
 const KEYPAD_VALUES = new Set(KEY_PAGES.flat().map((k) => k.value));
+// The carousel page that holds the arrow keys, for arrow-navigable menus.
+const ARROWS_PAGE = KEY_PAGES.findIndex((p) => p.some((k) => k.value === "Up"));
 
 // `suggested` is a Map(keyValue -> label): those keys are the detected choices,
 // so we highlight them in place instead of drawing separate choice buttons.
@@ -254,10 +275,16 @@ function keyCarousel(id, suggested = new Map()) {
     carousel.append(pageEl);
   }
   const dots = el("div", { class: "keys-dots" },
-    KEY_PAGES.map((_, i) => el("span", { class: `dot-ind${i === 0 ? " on" : ""}` })));
+    KEY_PAGES.map((_, i) => el("span", { class: `dot-ind${i === keysPage ? " on" : ""}` })));
   carousel.addEventListener("scroll", () => {
     const page = Math.round(carousel.scrollLeft / carousel.clientWidth);
+    keysPage = page;  // remember the page so a re-render doesn't snap back to 0
     dots.querySelectorAll(".dot-ind").forEach((d, i) => d.classList.toggle("on", i === page));
+  });
+  // Restore the last-viewed page after layout (a rebuild resets scrollLeft to 0,
+  // which otherwise yanks the user back to the first page mid-interaction).
+  requestAnimationFrame(() => {
+    if (carousel.clientWidth) carousel.scrollLeft = keysPage * carousel.clientWidth;
   });
   return el("div", {}, [carousel, dots]);
 }
@@ -307,18 +334,38 @@ async function renderDetail(id) {
     el("span", { class: `status-line ${d.status}`, text: statusText(d.status) }),
     pauseBtn,
   ]));
-  if (d.summary) frag.append(el("div", { class: "msg", text: d.summary }));
+  // The header message is the current prompt — only meaningful while waiting.
+  // Once a session goes idle/working, a leftover prompt is stale, so drop it.
+  if (d.status === "waiting" && d.summary) frag.append(el("div", { class: "msg", text: d.summary }));
+
+  // A dead pane means the agent process exited; offer to terminate the session.
+  if (d.pane_dead) {
+    frag.append(el("div", { class: "dead-banner" }, [
+      el("span", { text: "The agent process has exited." }),
+      el("button", { class: "btn danger", onclick: () => killSession(id) }, "Terminate session"),
+    ]));
+  }
 
   const interaction = d.status === "waiting" ? d.interaction : null;
-  const { suggested, uncovered } = mapChoicesToKeys(interaction);
-  // Choices that map to a keypad key are highlighted on the keypad below rather
-  // than duplicated as buttons; only choices with no matching key get a button
-  // so they stay reachable.
-  for (const c of uncovered) frag.append(choiceButton(id, c));
-
-  frag.append(term);
-
-  frag.append(keyCarousel(id, suggested));
+  if (interaction && interaction.arrow_navigable) {
+    // Arrow-driven menu (e.g. AskUserQuestion): the choices are picked with ↑/↓
+    // + Enter, not by typing a number. Don't draw choice buttons; jump the
+    // keypad to the arrows page once per new prompt so navigation is ready.
+    const key = (interaction.prompt || "") +
+      "|" + (interaction.choices || []).map((c) => c.input).join(",");
+    if (key !== shownMenuKey) { keysPage = ARROWS_PAGE; shownMenuKey = key; }
+    frag.append(term);
+    frag.append(keyCarousel(id));  // no per-key highlight; navigate with arrows
+  } else {
+    shownMenuKey = null;
+    const { suggested, uncovered } = mapChoicesToKeys(interaction);
+    // Choices that map to a keypad key are highlighted on the keypad rather than
+    // duplicated as buttons; only choices with no matching key get a button so
+    // they stay reachable.
+    for (const c of uncovered) frag.append(choiceButton(id, c));
+    frag.append(term);
+    frag.append(keyCarousel(id, suggested));
+  }
   frag.append(composer(id));
   return frag;
 }
@@ -341,6 +388,129 @@ function renderSettings() {
     "Clear token"));
   frag.append(el("p", { class: "muted", html:
     "Agent Pager talks only to this server. Your OpenAI/Anthropic credentials never touch this device." }));
+  frag.append(el("div", { class: "section-title" }, ["Tools"]));
+  frag.append(el("a", { class: "btn secondary", href: "#/labeler" }, "Notification labeler →"));
+  frag.append(el("p", { class: "muted", html:
+    "Score captured notifications (good page vs. false alarm) to build training data for the detector." }));
+  return frag;
+}
+
+// ---------- notification labeler ----------
+// A small scoring tool served by the same server (single origin/auth). Reachable
+// from Settings; return via the ‹ back link or the topbar tabs.
+const labeler = { items: [], meta: {}, idx: 0, onlyUnlabeled: false, note: "" };
+
+function labelerVisible() {
+  return labeler.onlyUnlabeled
+    ? labeler.items.filter((i) => i.should_notify == null)
+    : labeler.items;
+}
+
+async function loadLabeler() {
+  const data = await api.labelerExamples();
+  labeler.items = data.items || [];
+  labeler.meta = data;
+  const n = labelerVisible().length;
+  if (labeler.idx >= n) labeler.idx = Math.max(0, n - 1);
+}
+
+async function scoreLabel(body, val) {
+  const it = labelerVisible()[labeler.idx];
+  if (!it) return;
+  try { await api.labelerLabel(it.id, val, labeler.note); }
+  catch (e) { handleError(e); return; }
+  it.should_notify = val;
+  it.note = labeler.note;
+  labeler.meta.labeled = labeler.items.filter((i) => i.should_notify != null).length;
+  // In "unlabeled only" mode a scored item leaves the list, so idx already points
+  // at the next one; otherwise advance manually.
+  if (val != null && !labeler.onlyUnlabeled && labeler.idx < labelerVisible().length - 1) labeler.idx++;
+  paintLabeler(body);
+}
+
+function paintLabeler(body) {
+  const countEl = document.getElementById("lab-count");
+  if (countEl) countEl.textContent = `${labeler.meta.labeled || 0}/${labeler.meta.total || 0}`;
+
+  const filter = el("label", { class: "lab-filter" }, [
+    el("input", { type: "checkbox", checked: labeler.onlyUnlabeled, onchange: (e) => {
+      labeler.onlyUnlabeled = e.target.checked; labeler.idx = 0; paintLabeler(body);
+    } }),
+    " unlabeled only",
+  ]);
+
+  const list = labelerVisible();
+  if (!list.length) {
+    body.replaceChildren(
+      el("div", { class: "lab-bar" }, [filter]),
+      el("div", { class: "empty" }, labeler.meta.total
+        ? "🎉 Nothing left to label with this filter."
+        : "No notifications captured yet. Enable logging.notification_log."),
+    );
+    return;
+  }
+  if (labeler.idx >= list.length) labeler.idx = list.length - 1;
+  const it = list[labeler.idx];
+  labeler.note = it.note || "";
+
+  const v = it.should_notify;
+  const verdict = v === true ? el("span", { class: "verdict yes", text: "SHOULD PAGE" })
+    : v === false ? el("span", { class: "verdict no", text: "FALSE ALARM" })
+    : el("span", { class: "verdict none", text: "unlabeled" });
+
+  const conf = (it.confidence != null && it.confidence !== "") ? `conf ${it.confidence}` : null;
+  const tags = el("div", { class: "lab-tags" }, [
+    it.kind ? el("span", { class: "tag", text: it.kind }) : null,
+    it.agent_type ? el("span", { class: "tag", text: it.agent_type }) : null,
+    it.interaction_type ? el("span", { class: "tag", text: it.interaction_type }) : null,
+    conf ? el("span", { class: "tag", text: conf }) : null,
+    verdict,
+  ]);
+
+  const fields = el("div", {});
+  const field = (k, node) => el("div", { class: "lab-field" }, [el("div", { class: "k", text: k }), node]);
+  if (it.prompt) fields.append(field("prompt", el("div", { text: it.prompt })));
+  if (it.summary) fields.append(field("summary", el("div", { text: it.summary })));
+  const choiceText = Array.isArray(it.choices) ? it.choices.map((c) => `${c.input}) ${c.label}`).join("\n") : "";
+  if (choiceText) fields.append(field("choices", el("pre", { class: "lab-window", text: choiceText })));
+
+  const note = el("input", { type: "text", class: "lab-note", placeholder: "note (optional)…",
+    value: labeler.note, autocapitalize: "sentences", autocorrect: "on",
+    oninput: (e) => { labeler.note = e.target.value; } });
+
+  const good = el("button", { class: `btn lab-good${v === true ? " on" : ""}`, onclick: () => scoreLabel(body, true) }, "👍 Should page");
+  const bad = el("button", { class: `btn lab-bad${v === false ? " on" : ""}`, onclick: () => scoreLabel(body, false) }, "👎 False alarm");
+  const clear = el("button", { class: "btn secondary", onclick: () => scoreLabel(body, null) }, "Clear");
+  const prev = el("button", { class: "btn ghost", onclick: () => { if (labeler.idx > 0) { labeler.idx--; paintLabeler(body); } } }, "‹ Prev");
+  const next = el("button", { class: "btn ghost", onclick: () => { if (labeler.idx < labelerVisible().length - 1) { labeler.idx++; paintLabeler(body); } } }, "Next ›");
+
+  body.replaceChildren(
+    el("div", { class: "lab-bar" }, [el("span", { class: "lab-pos", text: `#${labeler.idx + 1} / ${list.length}` }), filter]),
+    tags,
+    fields,
+    field("window", el("pre", { class: "lab-window", text: it.window || "" })),
+    el("div", { class: "lab-actions" }, [good, bad, clear]),
+    note,
+    el("div", { class: "lab-nav" }, [prev, next]),
+  );
+}
+
+async function renderLabeler() {
+  const frag = el("div", { class: "labeler detail-view" });
+  frag.append(el("div", { class: "detail-bar" }, [
+    el("a", { class: "back", href: "#/settings", "aria-label": "Back to settings" }, "‹"),
+    el("span", { class: "agent", text: "Notification labeler" }),
+    el("span", { class: "status-line", id: "lab-count" }),
+  ]));
+  const body = el("div", { class: "labeler-body" });
+  frag.append(body);
+  try { await loadLabeler(); }
+  catch (e) {
+    handleError(e);
+    body.append(el("div", { class: "empty" }, "Could not load notifications."));
+    return frag;
+  }
+  paintLabeler(body);
   return frag;
 }
 
@@ -350,12 +520,15 @@ function currentRoute() {
   if (h.startsWith("/session/")) return { name: "detail", id: decodeURIComponent(h.slice("/session/".length)) };
   if (h.startsWith("/sessions")) return { name: "sessions" };
   if (h.startsWith("/settings")) return { name: "settings" };
+  if (h.startsWith("/labeler")) return { name: "labeler" };
   return { name: "attention" };
 }
 
 function setActiveTab(name) {
   document.querySelectorAll(".tabs a").forEach((a) => {
-    a.classList.toggle("active", a.dataset.tab === name || (name === "detail" && a.dataset.tab === "sessions"));
+    a.classList.toggle("active", a.dataset.tab === name
+      || (name === "detail" && a.dataset.tab === "sessions")
+      || (name === "labeler" && a.dataset.tab === "settings"));
   });
 }
 
@@ -368,6 +541,7 @@ async function render() {
   if (route.name === "attention") view = renderAttention();
   else if (route.name === "sessions") view = renderSessions();
   else if (route.name === "settings") view = renderSettings();
+  else if (route.name === "labeler") view = await renderLabeler();
   else if (route.name === "detail") view = await renderDetail(route.id);
 
   appEl.replaceChildren(view);
@@ -410,7 +584,15 @@ function onEvent(ev) {
     case "session.status_changed": {
       const s = store.sessions.get(ev.session_id);
       if (s) s.status = ev.status;
-      if (store.detail && store.detail.id === ev.session_id) store.detail.status = ev.status;
+      if (store.detail && store.detail.id === ev.session_id) {
+        store.detail.status = ev.status;
+        // Leaving "waiting" means the prompt is resolved — clear the stale
+        // summary/interaction so the header doesn't keep showing an old prompt.
+        if (ev.status !== "waiting") {
+          store.detail.summary = null;
+          store.detail.interaction = null;
+        }
+      }
       if (ev.status !== "waiting") store.attention.delete(ev.session_id);
       break;
     }
@@ -438,6 +620,12 @@ function onEvent(ev) {
         store.detail.terminal_html = ev.output_html;
         const term = document.getElementById("terminal");
         if (term) updateTerminal(term, ev.output_html, ev.output);
+        // If the pane just died (or revived), re-render so the terminate
+        // banner appears/disappears — the terminal itself is patched above.
+        if (typeof ev.pane_dead === "boolean" && store.detail.pane_dead !== ev.pane_dead) {
+          store.detail.pane_dead = ev.pane_dead;
+          if (currentRoute().name === "detail") render();
+        }
       }
       break;
     case "session.removed":
@@ -459,6 +647,19 @@ function setConn(ok) {
 
 // ---------- boot ----------
 window.addEventListener("hashchange", render);
+
+// Labeler keyboard shortcuts (only while on that route; ignored in text fields).
+document.addEventListener("keydown", (e) => {
+  if (currentRoute().name !== "labeler") return;
+  if (e.target && e.target.tagName === "INPUT") { if (e.key === "Enter") e.target.blur(); return; }
+  const body = document.querySelector(".labeler-body");
+  if (!body) return;
+  if (e.key === "g") scoreLabel(body, true);
+  else if (e.key === "b") scoreLabel(body, false);
+  else if (e.key === "u") scoreLabel(body, null);
+  else if (e.key === "j" || e.key === "ArrowRight") { if (labeler.idx < labelerVisible().length - 1) { labeler.idx++; paintLabeler(body); } }
+  else if (e.key === "k" || e.key === "ArrowLeft") { if (labeler.idx > 0) { labeler.idx--; paintLabeler(body); } }
+});
 
 async function boot() {
   if ("serviceWorker" in navigator) {

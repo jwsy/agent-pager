@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agent Pager — Changelog</title>
+<style>
+  :root {
+    --bg:#0b0f14; --panel:#131a22; --panel-2:#1a222c; --border:#26313d;
+    --text:#e6edf3; --muted:#8b98a5; --accent:#3b82f6; --ok:#22c55e;
+    --warn:#f59e0b; --err:#ef4444; --radius:14px;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  * { box-sizing:border-box; }
+  body {
+    margin:0; background:var(--bg); color:var(--text);
+    font:16px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    -webkit-font-smoothing:antialiased;
+  }
+  .wrap { max-width:920px; margin:0 auto; padding:32px 20px 80px; }
+  header { border-bottom:1px solid var(--border); padding-bottom:20px; margin-bottom:8px; }
+  h1 { margin:0 0 6px; font-size:30px; letter-spacing:-.02em; }
+  .sub { color:var(--muted); margin:0; }
+  .meta { color:var(--muted); font-size:14px; margin-top:10px; }
+  .meta code { color:var(--text); }
+  h2 {
+    font-size:13px; text-transform:uppercase; letter-spacing:.08em;
+    color:var(--muted); margin:34px 0 14px; font-weight:700;
+  }
+  .card {
+    background:var(--panel); border:1px solid var(--border);
+    border-radius:var(--radius); padding:16px 18px; margin:0 0 14px;
+  }
+  .card h3 { margin:0 0 6px; font-size:18px; }
+  .card p { margin:0 0 8px; }
+  .card p:last-child { margin-bottom:0; }
+  .tag {
+    display:inline-block; font-size:11px; font-weight:700; letter-spacing:.04em;
+    text-transform:uppercase; padding:2px 8px; border-radius:999px;
+    vertical-align:middle; margin-left:8px;
+  }
+  .tag.feat { background:rgba(59,130,246,.15); color:#93c5fd; }
+  .tag.fix  { background:rgba(239,68,68,.15);  color:#fca5a5; }
+  .tag.sec  { background:rgba(245,158,11,.15); color:#fcd34d; }
+  .tag.dx   { background:rgba(34,197,94,.15);  color:#86efac; }
+  code { font-family:var(--mono); font-size:.88em; background:var(--panel-2);
+         border:1px solid var(--border); border-radius:6px; padding:1px 5px; }
+  .files { color:var(--muted); font-size:13px; margin-top:10px; font-family:var(--mono); }
+  .files b { color:var(--text); font-weight:600; font-family:inherit; }
+  ul { margin:6px 0 0; padding-left:20px; }
+  li { margin:3px 0; }
+  .why { color:var(--muted); font-size:14px; }
+  .banner {
+    background:rgba(245,158,11,.08); border:1px solid var(--warn);
+    border-radius:var(--radius); padding:14px 16px; margin:0 0 20px; font-size:14.5px;
+  }
+  footer { color:var(--muted); font-size:13px; margin-top:40px;
+           border-top:1px solid var(--border); padding-top:16px; }
+  a { color:var(--accent); }
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+  <h1>Agent Pager — Changelog</h1>
+  <p class="sub">Notifications, detection quality, resilience, and session termination.</p>
+  <p class="meta">Work of <code>2026-08-31</code> · server restarted and docs refreshed
+    <code>2026-09-01</code> · all changes verified against the test suite
+    (<b>120 passing</b>) and a live detached server. Repo is not under git; changes
+    live in the working tree.</p>
+</header>
+
+<div class="banner">
+  <b>Operational note.</b> The bearer token was rotated after a screenshot leak, then
+  restored at your request (it was already in-transcript, so no new exposure). Retrieve it
+  any time with <code>cat ~/.agent-pager/token</code>. The server runs detached
+  (<code>nohup … &amp; disown</code>, reparented to launchd) and is stopped safely with
+  <code>pkill -f 'bin/agent-pager$'</code> — never the bare <code>agent-pager</code> pattern.
+</div>
+
+<h2>Push notifications</h2>
+
+<div class="card">
+  <h3>ntfy push integration <span class="tag feat">feature</span></h3>
+  <p>New <code>NtfyNotifier</code> pushes each new interaction to your phone via
+     <a href="https://ntfy.sh">ntfy</a>. Configurable server/topic/priority/token; disabled
+     by default in the schema, enabled per-machine in <code>config.yaml</code>
+     (topic <code>agent-pager-26</code>). Best-effort and fire-and-forget — failures are
+     logged and can never block or break the poll loop. Like the LLM, it is a pure
+     <em>observer</em>: it only sends messages, never input.</p>
+  <p class="files"><b>+</b> services/notifier.py · <b>~</b> config.py (NtfyConfig + env),
+     session_manager.py, main.py (health <code>ntfy_enabled</code>), config.example.yaml,
+     README · <b>+</b> tests/test_notifier.py</p>
+</div>
+
+<div class="card">
+  <h3>Tap-to-open deep links &amp; turn-complete pages <span class="tag feat">feature</span></h3>
+  <p>Set <code>app_url</code> and a tapped push deep-links straight to that session
+     (<code>{app_url}/#/session/&lt;id&gt;</code>); <code>click_url</code> is a static
+     fallback. A separate "turn complete — awaiting input" page fires when an agent goes
+     quiet with no prompt (agents only, never shells; toggle <code>notify_on_idle</code>).</p>
+</div>
+
+<div class="card">
+  <h3>TLS via the OS trust store <span class="tag fix">fix</span></h3>
+  <p>Pushes were dying with <code>CERTIFICATE_VERIFY_FAILED</code> — not cafe Wi-Fi, but a
+     TLS-inspecting proxy whose CA the macOS keychain trusts and Python's <code>certifi</code>
+     does not (<code>curl</code> worked, <code>httpx</code> didn't). Added
+     <code>truststore</code> and inject it at startup so all outbound TLS uses the OS trust
+     store — same trust as <code>curl</code>/the browser. Verification stays <b>on</b>.</p>
+  <p class="files"><b>+</b> dep truststore · <b>~</b> main.py</p>
+</div>
+
+<div class="card">
+  <h3>Cleaner notification bodies <span class="tag fix">fix</span></h3>
+  <p>A push whose body was a wall of box-drawing rule lines (one long
+     <code>──────</code> that wraps on a phone) is now sanitized: <code>_clean</code> drops
+     pure box-drawing lines so a push is never "just lines". Titles/tags stay ASCII-safe
+     (ntfy metadata rides in latin-1 headers; content in the UTF-8 body).</p>
+</div>
+
+<h2>Detection quality</h2>
+
+<div class="card">
+  <h3>Stop paging on chrome, your own input, and rules <span class="tag fix">fix</span></h3>
+  <p>The heuristic detector was mistaking Claude Code UI decoration for the agent's
+     question. Prompt extraction now filters, at the source:</p>
+  <ul>
+    <li><b>Agent chrome</b> — rotating <code>Tip: …?</code> hints, spinners, status footers
+        (<code>✻ Cooked for 23s…</code>).</li>
+    <li><b>Your own input line</b> — a <code>❯</code>/<code>›</code> composer line is
+        <em>your</em> text, never the agent's question (this caused a page for text you
+        typed).</li>
+    <li><b>Box-drawing separators</b> — a horizontal rule is never a prompt.</li>
+    <li><b>Bare fragments</b> — the open-question rule now requires ≥2 words
+        (no more <code>file?</code>).</li>
+  </ul>
+  <p class="files"><b>~</b> services/detector.py · tests/test_detector.py</p>
+</div>
+
+<div class="card">
+  <h3>One page per stop <span class="tag fix">fix</span></h3>
+  <p>The "turn complete" page is suppressed when a suggestion was already paged for the same
+     stop (until you respond) — no double-paging. Stale prompt summaries are also cleared in
+     the UI header once a session leaves <code>waiting</code>.</p>
+  <p class="files"><b>~</b> session_manager.py (<code>interaction_alerted</code>),
+     frontend/app.js · tests/test_session_manager.py</p>
+</div>
+
+<h2>Resilience &amp; safety</h2>
+
+<div class="card">
+  <h3>The <code>pkill</code> footgun <span class="tag fix">fix</span></h3>
+  <p>Teardown docs said <code>pkill -f 'agent-pager'</code>, which also SIGTERMs the tmux
+     client/server (sessions are named <code>claude-agent-pager-&lt;hash&gt;</code>) and any
+     agent whose argv mentions the repo path — killing unrelated sessions and the agents
+     themselves. Anchored everywhere to <code>pkill -f 'bin/agent-pager$'</code> (matches
+     only the server process).</p>
+  <p class="files"><b>~</b> README, memory runbook</p>
+</div>
+
+<div class="card">
+  <h3>Survivable sessions <span class="tag feat">feature</span></h3>
+  <p>The wrapper now sets tmux <code>remain-on-exit on</code> (a crashed/exited agent leaves
+     a readable dead pane instead of vanishing) and <code>exit-empty off</code> (one dead
+     session can't take the whole tmux server down).</p>
+  <p class="files"><b>~</b> scripts/agent-pager-wrapper</p>
+</div>
+
+<div class="card">
+  <h3>Never log the token <span class="tag sec">security</span></h3>
+  <p>Startup logged the full bearer token (violating an invariant, and the source of the
+     leak into <code>server.log</code>). Now logs only a <code>sha256:&lt;12&gt;</code>
+     fingerprint plus the token-file path; the existing log was scrubbed.</p>
+  <p class="files"><b>~</b> main.py</p>
+</div>
+
+<h2>Session termination</h2>
+
+<div class="card">
+  <h3>Terminate a dead session from the phone <span class="tag feat">feature</span></h3>
+  <p>Dead panes are detected (<code>#{pane_dead}</code> → <code>pane_dead</code> through the
+     API and live events). The phone shows a red <b>Terminate session</b> button in the
+     detail view that calls <code>DELETE /api/sessions/{id}</code> (<code>tmux
+     kill-session</code>, after a confirmation). It's the only place Agent Pager kills a
+     session — explicit and user-initiated, never automatic. Dead panes no longer fire a
+     spurious turn-complete page.</p>
+  <p class="files"><b>~</b> tmux.py, models.py, session_manager.py, api/sessions.py,
+     frontend/api.js, app.js, styles.css · tests/test_api.py, test_session_manager.py,
+     test_tmux_parse.py, conftest.py</p>
+</div>
+
+<h2>Frontend polish</h2>
+
+<div class="card">
+  <h3>Reply-field autocomplete <span class="tag dx">ux</span></h3>
+  <p>The "Type a response…" field had autocorrect/autocapitalize turned off (those belong on
+     the token field, not a prose reply). Enabled <code>autocorrect</code>,
+     <code>autocapitalize="sentences"</code>, <code>autocomplete</code>,
+     <code>spellcheck</code> — iOS QuickType suggestions are back.</p>
+  <p class="files"><b>~</b> frontend/app.js · sw.js cache bumped (reload the PWA to pick up
+     frontend changes)</p>
+</div>
+
+<footer>
+  Generated as part of the 2026-08-31 working session; server restarted and docs refreshed
+  2026-09-01. See <code>README.md</code> (humans) and <code>CLAUDE.md</code> (agent guidance)
+  for the durable documentation of these changes.
+</footer>
+</div>
+</body>
+</html>

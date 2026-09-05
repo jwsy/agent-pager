@@ -43,6 +43,17 @@ def get_session(session_id: str, request: Request) -> SessionDetail:
     return SessionDetail.from_session(session)
 
 
+@router.delete("/sessions/{session_id}", status_code=status.HTTP_202_ACCEPTED)
+async def kill_session(session_id: str, request: Request) -> dict:
+    """Terminate the tmux session — used to clear a dead pane / finished agent."""
+    mgr = _manager(request)
+    try:
+        await mgr.kill_session(session_id, source="api")
+    except KeyError:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="session not found")
+    return {"ok": True}
+
+
 @router.post("/sessions/{session_id}/input", status_code=status.HTTP_202_ACCEPTED)
 async def send_input(session_id: str, body: InputRequest, request: Request) -> dict:
     mgr = _manager(request)

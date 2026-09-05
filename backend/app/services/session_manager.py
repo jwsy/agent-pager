@@ -29,6 +29,7 @@ from .ansi import ansi_to_html, normalize_terminal, strip_input_box, strip_menu_
 from .detector import InteractionDetector, interaction_fingerprint
 from .keys import canonical_key
 from .notifier import NtfyNotifier
+from .notify_log import NotificationLog
 from .tmux import TmuxClient
 
 log = logging.getLogger("agent_pager.sessions")
@@ -61,6 +62,14 @@ class _Track:
     # poll. Seeded on first capture so content already on screen at startup does
     # not page.
     notified_idle_hash: str = ""
+    # True once we've paged a suggestion/interaction for the current stop and the
+    # user hasn't responded yet. While set, the generic "turn complete" idle page
+    # is suppressed — the interaction page already told them the agent needs input.
+    # Reset when the user sends input (a new turn can then page turn-complete).
+    interaction_alerted: bool = False
+    # Last value written to the tmux `@ap_alert` option (drives the 🔔 in the
+    # host terminal's tab title). None = never written; avoids redundant writes.
+    alert_flag: bool | None = None
 
 
 class SessionManager:
@@ -73,6 +82,7 @@ class SessionManager:
         detector: InteractionDetector | None = None,
         analyzer: LocalAnalyzer | None = None,
         notifier: NtfyNotifier | None = None,
+        notify_log: NotificationLog | None = None,
     ) -> None:
         self._cfg = cfg
         self._tmux = tmux
@@ -81,6 +91,7 @@ class SessionManager:
         self._detector = detector or InteractionDetector()
         self._analyzer = analyzer or LocalAnalyzer(cfg.llm)
         self._notifier = notifier or NtfyNotifier(cfg.ntfy)
+        self._notify_log = notify_log or NotificationLog(cfg.logging.notification_log)
         self._sessions: dict[str, AgentSession] = {}
         self._track: dict[str, _Track] = {}
         self._task: asyncio.Task | None = None
@@ -145,6 +156,43 @@ class SessionManager:
         log.info("key %s sent to %s via %s", canonical, session_id, source)
         self._clear_interaction_optimistically(session)
 
+    async def kill_session(self, session_id: str, source: str) -> None:
+        """Terminate the tmux session (e.g. to clear a dead pane).
+
+        Explicit, user-initiated cleanup — never automatic. tmux remains the
+        source of truth: we ask tmux to kill the session, then drop our
+        in-memory state and publish removal so clients update immediately.
+        """
+        session = self._require(session_id)
+        await asyncio.to_thread(self._tmux.kill_session, session.tmux_session)
+        self._audit.record(session_id, "kill", session.tmux_session, source)
+        log.info("session %s killed via %s", session_id, source)
+        await self._mark_exited(session_id)
+
+    async def notify_turn_complete(
+        self, session_id: str, message: str | None, source: str
+    ) -> None:
+        """Fire a turn-complete page from an external, event-driven signal.
+
+        Agent-agnostic: any completion hook (a Claude `Stop` hook, a Codex
+        equivalent, a Makefile target, cron — anything that can run a command)
+        POSTs here via `scripts/agent-pager-notify`. Because the agent told us
+        the turn is over, this is authoritative — it bypasses the heuristic
+        gates in `_enter_idle` (agent type, idle timer) and fires directly. We
+        seed the idle-dedup so the poll loop doesn't also page for the same
+        screen. Best-effort, like every other notification path.
+        """
+        session = self._require(session_id)
+        if message:
+            session.summary = message
+        await self._set_status(session, SessionStatus.idle)
+        track = self._track.get(session_id)
+        if track is not None:
+            track.notified_idle_hash = track.last_hash  # suppress the heuristic
+            track.interaction_alerted = False
+        self._audit.record(session_id, "turn_complete", message or "", source)
+        self._notify_idle(session)
+
     def _require(self, session_id: str) -> AgentSession:
         session = self._sessions.get(session_id)
         if session is None:
@@ -165,6 +213,8 @@ class SessionManager:
             track = self._track.get(session.id)
             if track:
                 track.detection_pending = True
+                # User engaged: a future finished turn may page turn-complete again.
+                track.interaction_alerted = False
 
     # -- poll loop ---------------------------------------------------------
 
@@ -230,7 +280,29 @@ class SessionManager:
             session.tmux_pane = pane.pane_index
             session.cwd = pane.pane_current_path
 
+        session.pane_dead = bool(getattr(pane, "pane_dead", False))
         await self._capture_and_detect(session)
+        await self._sync_alert(session)
+
+    async def _sync_alert(self, session: AgentSession) -> None:
+        """Mirror waiting-status into the tmux `@ap_alert` option (title 🔔).
+
+        Best-effort and idempotent: writes only on change, and any tmux error is
+        swallowed so title decoration can never disturb the poll loop.
+        """
+        track = self._track.get(session.id)
+        if track is None:
+            return
+        desired = session.status == SessionStatus.waiting
+        if track.alert_flag == desired:
+            return
+        try:
+            await asyncio.to_thread(
+                self._tmux.set_option, session.target, "@ap_alert", "1" if desired else "0"
+            )
+            track.alert_flag = desired
+        except Exception as exc:  # never let a title write break polling
+            log.debug("failed to set @ap_alert for %s: %s", session.id, exc)
 
     async def _capture_and_detect(self, session: AgentSession) -> None:
         track = self._track[session.id]
@@ -263,7 +335,20 @@ class SessionManager:
             session.last_output = text
             session.last_output_html = html_out
             session.last_activity_at = _now()
-            if session.status in (SessionStatus.idle, SessionStatus.unknown, SessionStatus.exited):
+            if session.status == SessionStatus.waiting:
+                # Output changed while we thought the agent was waiting. Detection
+                # is debounced (it won't re-run until the screen is stable), so a
+                # streaming/"churning" agent would otherwise stay stuck showing
+                # stale choices. Do a cheap heuristic re-check now: if the prompt
+                # is still on screen (e.g. the user is navigating a menu, which
+                # moves the pointer) stay waiting; if it's gone (the agent resumed
+                # and is producing output) clear the interaction and go working.
+                # alerted_fingerprint is left intact so a menu that merely redraws
+                # to the same prompt doesn't re-page.
+                if self._detector.detect(text, session.agent_type.value) is None:
+                    session.interaction = None
+                    await self._set_status(session, SessionStatus.working)
+            elif session.status in (SessionStatus.idle, SessionStatus.unknown, SessionStatus.exited):
                 await self._set_status(session, SessionStatus.working)
             await self._events.publish(
                 {
@@ -271,6 +356,7 @@ class SessionManager:
                     "session_id": session.id,
                     "output": display_text,
                     "output_html": html_out,
+                    "pane_dead": session.pane_dead,
                 }
             )
             return
@@ -369,6 +455,9 @@ class SessionManager:
                 }
             )
             self._notify(session, interaction)
+        # Any active interaction (new or repeated) suppresses a turn-complete page
+        # for this stop until the user responds — one page per stop, not two.
+        track.interaction_alerted = True
 
     async def _exit_waiting(self, session: AgentSession) -> None:
         session.interaction = None
@@ -386,9 +475,13 @@ class SessionManager:
         await self._set_status(session, SessionStatus.idle)
         if not self._cfg.ntfy.notify_on_idle:
             return
+        if session.pane_dead:
+            return  # the agent process exited; a dead pane isn't a finished turn
         if session.agent_type not in (AgentType.claude, AgentType.codex):
             return
         track = self._track[session.id]
+        if track.interaction_alerted:
+            return  # a suggestion was already paged for this stop; don't double-page
         if track.notified_idle_hash == track.last_hash:
             return  # already paged for this exact content
         track.notified_idle_hash = track.last_hash
@@ -427,6 +520,7 @@ class SessionManager:
             session.agent_type.value,
             interaction.summary or interaction.prompt or "needs input",
         )
+        self._notify_log.record_interaction(session, interaction)
         if not self._notifier.enabled:
             return
         task = asyncio.create_task(self._notifier.notify(session, interaction))
@@ -442,6 +536,7 @@ class SessionManager:
             session.agent_type.value,
             session.summary or "awaiting input",
         )
+        self._notify_log.record_turn_complete(session)
         if not self._notifier.enabled:
             return
         task = asyncio.create_task(self._notifier.notify_idle(session))

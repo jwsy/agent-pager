@@ -89,6 +89,48 @@ async def test_sends_expected_request():
     assert "1) Run tests" in body and "2) Skip" in body
 
 
+async def test_app_url_builds_session_deep_link():
+    client = FakeClient()
+    n = NtfyNotifier(_cfg(app_url="https://pager.example.ts.net/"), client=client)
+    await n.notify(_session(), _interaction())
+    # Trailing slash normalized; links to the frontend hash route for this id.
+    assert client.calls[0]["headers"]["Click"] == (
+        "https://pager.example.ts.net/#/session/claude-my-api-a1b2c3"
+    )
+
+
+async def test_app_url_takes_precedence_over_click_url():
+    client = FakeClient()
+    n = NtfyNotifier(
+        _cfg(app_url="https://pager.example.ts.net", click_url="https://static"),
+        client=client,
+    )
+    await n.notify(_session(), _interaction())
+    assert client.calls[0]["headers"]["Click"].startswith(
+        "https://pager.example.ts.net/#/session/"
+    )
+
+
+async def test_deep_link_url_encodes_session_id():
+    client = FakeClient()
+    s = _session()
+    s.id = "shell-my repo-9x/9"  # space + slash must be percent-encoded
+    n = NtfyNotifier(_cfg(app_url="https://p.ts.net"), client=client)
+    await n.notify(s, _interaction())
+    assert client.calls[0]["headers"]["Click"] == (
+        "https://p.ts.net/#/session/shell-my%20repo-9x%2F9"
+    )
+
+
+async def test_idle_notification_also_gets_deep_link():
+    client = FakeClient()
+    n = NtfyNotifier(_cfg(app_url="https://p.ts.net"), client=client)
+    await n.notify_idle(_session())
+    assert client.calls[0]["headers"]["Click"] == (
+        "https://p.ts.net/#/session/claude-my-api-a1b2c3"
+    )
+
+
 async def test_token_becomes_bearer_header():
     client = FakeClient()
     n = NtfyNotifier(_cfg(token="tk_secret"), client=client)
@@ -121,3 +163,21 @@ async def test_title_is_ascii_safe():
     await n.notify(s, _interaction())
     title = client.calls[0]["headers"]["Title"]
     title.encode("latin-1")  # would raise if non-latin1 leaked into a header
+
+
+async def test_body_drops_box_drawing_rule_lines():
+    from app.services.notifier import _clean
+    assert _clean("──────────\n────────") == ""
+    assert _clean("Proceed with the deploy?\n──────────") == "Proceed with the deploy?"
+
+
+async def test_notification_body_never_just_lines():
+    client = FakeClient()
+    n = NtfyNotifier(_cfg(), client=client)
+    it = _interaction()
+    it.summary = "────────────────────"  # detector slipped a rule line through
+    it.prompt = None
+    await n.notify(_session(), it)
+    body = client.calls[0]["content"].decode("utf-8")
+    assert "─" not in body
+    assert body.startswith("Waiting for input.")

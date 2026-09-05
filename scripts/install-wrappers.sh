@@ -11,21 +11,29 @@ set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
 wrapper="$here/agent-pager-wrapper"
+notify="$here/agent-pager-notify"
 bin_dir="${AGENT_PAGER_BIN:-$HOME/.local/bin}"
 
-chmod +x "$wrapper"
+chmod +x "$wrapper" "$notify"
 mkdir -p "$bin_dir"
 
-for agent in codex-pager claude-pager; do
-  target="$bin_dir/$agent"
+# Symlink the launch wrappers (codex-pager/claude-pager) and the agent-agnostic
+# turn-complete notifier (agent-pager-notify) into $bin_dir.
+link() {
+  local src="$1" target="$2"
   # Refuse to clobber a non-symlink (only replace nothing or an existing symlink).
   if [[ -e "$target" && ! -L "$target" ]]; then
     echo "install: '$target' exists and is not a symlink; skipping (remove it first)" >&2
-    continue
+    return
   fi
-  ln -sf "$wrapper" "$target"
-  echo "install: linked $target -> $wrapper"
+  ln -sf "$src" "$target"
+  echo "install: linked $target -> $src"
+}
+
+for agent in codex-pager claude-pager; do
+  link "$wrapper" "$bin_dir/$agent"
 done
+link "$notify" "$bin_dir/agent-pager-notify"
 
 echo
 echo "Make sure this is on your PATH (add to ~/.zshrc if needed):"

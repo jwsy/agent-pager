@@ -104,6 +104,17 @@ cmd="$(printf '%q ' "$real" "$@")"
 "${tmux_cmd[@]}" set-option -s  exit-empty off              2>/dev/null || true
 "${tmux_cmd[@]}" set-option -t "$session" remain-on-exit on 2>/dev/null || true
 
+# Title the host terminal's tab/window with a pager glyph + the working directory
+# (its basename), not the "<agent>-pager" command name. With set-titles off
+# (tmux's default) the host keeps the launching command as the title — e.g.
+# Ghostty shows "claude-pager". Turning it on lets tmux drive the host title; the
+# string updates as you cd within the session. A 🔔 is prepended when Agent
+# Pager marks the session as needing input (it sets the @ap_alert user option;
+# see SessionManager). Best-effort.
+"${tmux_cmd[@]}" set-option -t "$session" set-titles on 2>/dev/null || true
+"${tmux_cmd[@]}" set-option -t "$session" set-titles-string \
+  "#{?#{==:#{@ap_alert},1},🔔 ,}📟 #{b:pane_current_path}" 2>/dev/null || true
+
 echo "agent-pager: started tmux session '$session' running: $real $*" >&2
 
 if [[ -t 1 ]]; then

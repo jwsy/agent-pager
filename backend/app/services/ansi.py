@@ -45,6 +45,10 @@ _BOX_CHARS = frozenset("─━═╌╍┄┅┈┉╭╮╰╯┌┐└┘├�
 # A prompt line: first visible glyph is a prompt marker (optionally after a
 # vertical box border), e.g. "❯", "│ > ", "› ".
 _PROMPT_LINE = re.compile(r"^\s*[│┃]?\s*[❯›»>]")
+# The footer of an interactive selection menu (AskUserQuestion and friends).
+# Its presence means the tail is a menu the user must read/navigate — not a
+# composer input box — so we must not strip it as chrome.
+_MENU_FOOTER = re.compile(r"↑/↓|to navigate|to select", re.I)
 
 
 def _is_box_line(vis: str) -> bool:
@@ -64,13 +68,22 @@ def strip_input_box(text: str) -> str:
     and eats vertical space, so we drop it from what the phone renders. This is
     display-only; detection still runs on the full buffer.
 
-    Conservative by design: we only strip when a prompt line has a box/rule line
-    directly above it, so a bare shell "> " prompt or a message line is left
-    alone. Handles input carrying escape sequences (classification uses the
-    visible text; the returned lines keep their original escapes).
+    Conservative by design: we only strip when a prompt line has a real
+    box-drawing *border* directly above it (blank lines alone don't count), so a
+    bare shell "> " prompt, a message line, or a selection menu's active row
+    ("❯ 1. …" with only a blank line above it) is left intact — deleting a menu's
+    options would hide the very choices the user needs to see. Handles input
+    carrying escape sequences (classification uses the visible text; the returned
+    lines keep their original escapes).
     """
     lines = text.split("\n")
     n = len(lines)
+    # If the tail is an interactive selection menu (has a nav footer), it's not a
+    # composer box — leave every option and the footer intact so the phone can
+    # show and navigate the choices.
+    tail = "\n".join(lines[max(0, n - 16):])
+    if _MENU_FOOTER.search(strip_ansi(tail)):
+        return text
     # Find the last prompt line within the tail of the buffer.
     prompt_idx = None
     for idx in range(n - 1, max(-1, n - 16), -1):
@@ -80,15 +93,20 @@ def strip_input_box(text: str) -> str:
     if prompt_idx is None:
         return text
 
-    # Walk upward over the box border / blank lines to find the top of the box.
+    # Walk upward over the box border / blank lines to find the top of the box,
+    # tracking whether we crossed a *real* border (not just blank lines).
     top = prompt_idx
     k = prompt_idx - 1
+    saw_border = False
     while k >= 0 and _is_box_line(strip_ansi(lines[k])):
+        if strip_ansi(lines[k]).strip():  # non-blank => an actual rule/border
+            saw_border = True
         top = k
         k -= 1
 
-    # Require a real border above the prompt; otherwise leave the text intact.
-    if top == prompt_idx:
+    # Require a real border above the prompt; a prompt with only blank lines
+    # above it (e.g. a menu's active-choice row) is content, not a composer box.
+    if top == prompt_idx or not saw_border:
         return text
 
     return "\n".join(lines[:top]).rstrip("\n ")
@@ -109,14 +127,15 @@ def _is_rule_line(vis: str) -> bool:
 
 
 def strip_menu_chrome(text: str) -> str:
-    """Display-only: drop full-width rule lines and the "❯" pointer glyph.
+    """Display-only: drop full-width rule lines drawn around menu/decision widgets.
 
     Coding-agent CLIs draw full-width horizontal rules around their input
-    composer and around menu/decision widgets, and mark the active row with a
-    "❯" pointer. `strip_input_box` removes the plain trailing composer, but the
-    batch-decision widget (a tabbed multi-select) leaves stray rule lines and a
-    pointer glyph mid-buffer, which render as a stack of horizontal lines on the
-    phone. Those are pure chrome, so we drop them from the display copy.
+    composer and around menu/decision widgets, which render as a stack of
+    horizontal lines on the phone. Those are pure chrome, so we drop them.
+
+    The active-row "❯" pointer is deliberately KEPT: it's the only marker of
+    which option is currently selected, so removing it would hide navigation
+    feedback (pressing ↑/↓ moves the pointer — the user needs to see it move).
 
     Surgical by design: only box-drawing horizontal rules (U+2500 family) are
     removed — never ASCII "-", so markdown "---" and em-dashes in agent messages
@@ -124,9 +143,7 @@ def strip_menu_chrome(text: str) -> str:
     answer choices are unaffected.
     """
     kept = [ln for ln in text.split("\n") if not _is_rule_line(strip_ansi(ln))]
-    # Remove the active-row pointer glyph, keeping any option text beside it.
-    # (Escapes around it collapse to empty spans, which ansi_to_html drops.)
-    return "\n".join(kept).replace("❯", "")
+    return "\n".join(kept)
 
 
 def to_html(text: str) -> str:

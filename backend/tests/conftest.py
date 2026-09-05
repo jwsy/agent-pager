@@ -34,6 +34,8 @@ class FakeTmux:
         self.captures: dict[str, str] = {}
         self.sent_text: list[tuple[str, str]] = []
         self.sent_keys: list[tuple[str, str]] = []
+        self.options: dict[tuple[str, str], str] = {}
+        self.killed: list[str] = []
 
     def available(self) -> bool:
         return True
@@ -51,6 +53,12 @@ class FakeTmux:
         from app.services.keys import canonical_key
 
         self.sent_keys.append((target, canonical_key(key)))
+
+    def set_option(self, target: str, name: str, value: str) -> None:
+        self.options[(target, name)] = value
+
+    def kill_session(self, name: str) -> None:
+        self.killed.append(name)
 
 
 @pytest.fixture

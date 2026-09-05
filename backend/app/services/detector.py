@@ -41,8 +41,134 @@ def _nonblank_tail(lines: list[str]) -> list[str]:
     return [ln for ln in lines if ln.strip()]
 
 
+# Lines that are agent/TUI chrome — spinners, hints, tree-drawing, status
+# footers — rather than part of a real prompt. Kept out of prompt/summary
+# extraction so a rotating "Tip: …?" hint or a status line ("✻ Cooked for 23s …")
+# never becomes a detected question. Ordered/grouped for readability, not speed.
+_CHROME_PATTERNS = [
+    re.compile(r"^\s*[⎿⌞╰╭│├└┌╮╯]"),            # tree / box-drawing lead-in
+    re.compile(r"^\s*[⏵✻✽✢✳●○◍◌·•]\s"),         # spinner / status bullets
+    re.compile(r"\bTip:\s", re.I),               # "Tip: Did you know …?"
+    re.compile(r"\?\s*for\s+shortcuts", re.I),   # "? for shortcuts"
+    re.compile(r"\besc\s+to\s+interrupt\b", re.I),
+    re.compile(r"\bctrl\+\w", re.I),
+    re.compile(r"\bshift\+tab\b", re.I),
+    re.compile(r"\bauto\s+mode\s+on\b", re.I),
+    re.compile(r"\bto\s+(?:hide|show)\s+tasks\b", re.I),
+    re.compile(r"\bcooked for\b", re.I),         # "✻ Cooked for 23s · done …"
+    re.compile(r"\bshells?\s+still\s+running\b", re.I),
+]
+
+
+def _is_chrome(line: str) -> bool:
+    return any(p.search(line) for p in _CHROME_PATTERNS)
+
+
+# The composer/input pointer marks the USER's input line (e.g. "❯ my message"),
+# not the agent's output. Whatever sits on such a line is what the user typed —
+# never the agent's question — so it must be excluded from prompt/summary
+# extraction. (strip_input_box only removes the composer when a box border is
+# drawn above it; a bare echoed "❯ …" line in scrollback slips through.)
+_COMPOSER_LINE = re.compile(r"^\s*[│┃]?\s*[❯›»]")
+
+# A line made entirely of box-drawing glyphs is a widget border / horizontal
+# rule, not a message. On a phone one long rule wraps into many lines, so it must
+# never become a prompt/summary. (Excludes ASCII "-"/"·"/em-dash on purpose so
+# markdown "---" and dashes in real prose are unaffected.)
+_SEP_CHARS = frozenset("─━═╌╍┄┅┈┉╭╮╰╯┌┐└┘├┤┬┴┼│┃║╔╗╚╝╠╣╦╩╬▁▔")
+
+
+def _is_separator(line: str) -> bool:
+    s = line.strip().replace(" ", "")
+    return len(s) >= 4 and all(c in _SEP_CHARS for c in s)
+
+
+def _prompt_tail(lines: list[str]) -> list[str]:
+    """Non-blank tail with agent chrome and the user's input line removed.
+
+    What remains are lines that could be the agent's actual message/question.
+    """
+    return [
+        ln
+        for ln in _nonblank_tail(lines)
+        if not _is_chrome(ln) and not _COMPOSER_LINE.match(ln) and not _is_separator(ln)
+    ]
+
+
 # --- individual rules ----------------------------------------------------
 # Each rule: (text_lines_tail: list[str], full_tail: str) -> Interaction | None
+
+
+# The footer of an interactive selection widget (Claude Code's AskUserQuestion
+# and similar): "Enter to select · ↑/↓ to navigate · Esc to cancel". Its presence
+# is a strong, precise signal that the agent is waiting on a menu choice.
+_MENU_FOOTER = re.compile(r"↑/↓|to navigate|to select", re.I)
+# A numbered option row, optionally led by the active-row pointer and indentation:
+# "  1. Two commits", "❯ 6. Chat about this", "2) Skip".
+_MENU_OPTION = re.compile(r"^\s*(?:[>❯❭›»*]\s*)?(\d+)[.)]\s+(.*\S)\s*$")
+
+
+def _rule_selection_menu(lines: list[str], _full: str) -> Interaction | None:
+    """Detect an interactive selection menu (e.g. Claude Code's AskUserQuestion).
+
+    Gated on the widget's navigation footer, so it fires only for a real menu the
+    user must act on — not a numbered list that happens to appear in prose. Unlike
+    `_rule_numbered_choices` it tolerates the wrapped description line each option
+    carries ("1. Label" / "   longer explanation"), which would otherwise break a
+    contiguous run.
+
+    Choices map to the option number; the phone highlights the matching keypad key
+    and (like every choice) sends "<n>" + Enter. Arrow-key navigation + Enter also
+    works for these menus — this just adds a one-tap path and marks the session as
+    waiting so it pages, lists under "Needs you", and shows the title 🔔.
+    """
+    nonblank = _nonblank_tail(lines)
+    if not nonblank:
+        return None
+    if not _MENU_FOOTER.search("\n".join(nonblank[-4:])):
+        return None
+
+    choices: list[Choice] = []
+    seen: set[int] = set()
+    for ln in lines:
+        m = _MENU_OPTION.match(ln)
+        if not m:
+            continue  # description/indent lines between options are skipped
+        num = int(m.group(1))
+        if num in seen:
+            continue
+        seen.add(num)
+        choices.append(Choice(input=str(num), label=m.group(2).strip()))
+    if len(choices) < 2:
+        return None
+    choices.sort(key=lambda c: int(c.input))
+
+    return Interaction(
+        type=InteractionType.multiple_choice,
+        prompt=_menu_question(lines),
+        choices=choices,
+        detected_at=_now(),
+        confidence=0.95,
+        source="heuristic",
+        arrow_navigable=True,  # footer says ↑/↓ to navigate + Enter to select
+    )
+
+
+def _menu_question(lines: list[str]) -> str | None:
+    """The prompt line for a selection menu: the question above the options.
+
+    Skips option rows and the nav footer, then prefers the last line ending in
+    "?" (the question), falling back to the last remaining message line.
+    """
+    cands = [
+        ln
+        for ln in _prompt_tail(lines)
+        if not _MENU_OPTION.match(ln) and not _MENU_FOOTER.search(ln)
+    ]
+    for ln in reversed(cands):
+        if ln.strip().endswith("?"):
+            return ln.strip()
+    return cands[-1].strip() if cands else None
 
 
 def _rule_numbered_choices(lines: list[str], _full: str) -> Interaction | None:
@@ -53,7 +179,8 @@ def _rule_numbered_choices(lines: list[str], _full: str) -> Interaction | None:
     pat = re.compile(r"^\s*(?:[>❯*]\s*)?(\d+)[.)]\s+(.*\S)\s*$")
     choices: list[Choice] = []
     expected = None
-    for ln in lines:
+    last_idx = -1
+    for i, ln in enumerate(lines):
         m = pat.match(ln)
         if not m:
             # allow blank lines between the list and the prompt without resetting
@@ -76,9 +203,20 @@ def _rule_numbered_choices(lines: list[str], _full: str) -> Interaction | None:
             choices = []
             expected = num
         choices.append(Choice(input=str(num), label=label))
+        last_idx = i
         expected += 1
 
     if len(choices) >= 2:
+        # A real pick-list sits at the tail; the options are the last content the
+        # agent drew before waiting. If substantial prose follows the last option
+        # (a paragraph, or a wrapped list item), this is a numbered list *inside*
+        # a message, not a menu — defer to the free-text open-question rule. A
+        # single trailing "?" line (a prompt printed below the options) is allowed.
+        trailing = [
+            t for t in _prompt_tail(lines[last_idx + 1:]) if not _MENU_FOOTER.search(t)
+        ]
+        if len(trailing) > 1 or (trailing and not trailing[0].strip().endswith("?")):
+            return None
         prompt = _find_question_line(lines)
         return Interaction(
             type=InteractionType.multiple_choice,
@@ -111,7 +249,8 @@ def _rule_yes_no(lines: list[str], _full: str) -> Interaction | None:
     # Look at the last few non-blank lines for a yes/no marker.
     region = "\n".join(nonblank[-4:])
     if any(p.search(region) for p in _YESNO_PATTERNS):
-        prompt = nonblank[-1].strip()
+        deco = _prompt_tail(lines)
+        prompt = (deco[-1] if deco else nonblank[-1]).strip()
         return Interaction(
             type=InteractionType.yes_no,
             prompt=prompt,
@@ -182,15 +321,21 @@ def _rule_open_question(lines: list[str], full: str) -> Interaction | None:
     if not box_present and not _COMPOSER_PROMPT.search(full):
         return None
 
-    nonblank = _nonblank_tail(content.split("\n"))
-    if not nonblank:
+    # Ignore agent chrome (tips, spinners, status footers) so a rotating
+    # "Tip: …?" line can't be mistaken for the agent's question.
+    candidates = _prompt_tail(content.split("\n"))
+    if not candidates:
         return None
-    last_line = nonblank[-1]
+    last_line = candidates[-1]
     last = last_line.strip()
     if not last.endswith("?"):
         return None
     # Don't steal a numbered option from the menu rule.
     if re.match(r"^\s*(?:[>❯*]\s*)?\d+[.)]", last_line):
+        return None
+    # Require prose, not a bare fragment like "file?" or "path?"; genuine
+    # single-word confirmations ("Proceed?"/"Overwrite?") are the yes/no rule's.
+    if len(last.split()) < 2:
         return None
 
     return Interaction(
@@ -208,11 +353,12 @@ _QUESTION = re.compile(r".*\?\s*$")
 
 
 def _find_question_line(lines: list[str]) -> str | None:
-    for ln in reversed(_nonblank_tail(lines)):
+    candidates = _prompt_tail(lines)
+    for ln in reversed(candidates):
         if _QUESTION.match(ln):
             return ln.strip()
-    # fall back to the last non-blank line that isn't itself a numbered option
-    for ln in reversed(_nonblank_tail(lines)):
+    # fall back to the last non-chrome line that isn't itself a numbered option
+    for ln in reversed(candidates):
         if not re.match(r"^\s*(?:[>❯*]\s*)?\d+[.)]", ln):
             return ln.strip()
     return None
@@ -220,6 +366,7 @@ def _find_question_line(lines: list[str]) -> str | None:
 
 # Ordered most-specific first; the open-question rule is the generic fallback.
 _RULES = [
+    _rule_selection_menu,
     _rule_numbered_choices,
     _rule_yes_no,
     _rule_press_enter,

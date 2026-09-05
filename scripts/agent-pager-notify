@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+#
+# agent-pager-notify — tell Agent Pager a turn just finished.
+#
+# Agent-agnostic. Run this from anything that can fire a command when a turn
+# ends — a Claude Code `Stop` hook, a Codex equivalent, a shell alias, a Makefile
+# target, cron — and Agent Pager pages your phone. It resolves the tmux session
+# it's running inside (so the page names the right session) and POSTs to the
+# local server. It never sends input to a session; it only reports completion.
+#
+# Usage:
+#   agent-pager-notify                     # page turn-complete for this pane
+#   agent-pager-notify -m "tests passed"   # ...with a summary line
+#   echo "tests passed" | agent-pager-notify   # summary from stdin
+#
+# Environment (all optional):
+#   AGENT_PAGER_URL           base URL of the server (default http://127.0.0.1:8787)
+#   AGENT_PAGER_TOKEN         auth token (else read from the token file)
+#   AGENT_PAGER_TOKEN_FILE    token file path (default ~/.agent-pager/token)
+#   AGENT_PAGER_TMUX_SOCKET   `tmux -L <name>` socket (match the server's)
+#   AGENT_PAGER_TMUX_SESSION  override the session name instead of resolving it
+#
+# Best-effort by design: short timeout, always exits 0, so a down or unreachable
+# pager can never disrupt whatever invoked it.
+
+set -uo pipefail
+
+url="${AGENT_PAGER_URL:-http://127.0.0.1:8787}"
+token_file="${AGENT_PAGER_TOKEN_FILE:-$HOME/.agent-pager/token}"
+token="${AGENT_PAGER_TOKEN:-}"
+[[ -z "$token" && -r "$token_file" ]] && token="$(cat "$token_file" 2>/dev/null || true)"
+
+# --- message: -m/--message ARG, else stdin if piped -------------------------
+message=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -m|--message) message="${2:-}"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+if [[ -z "$message" && ! -t 0 ]]; then
+  message="$(cat 2>/dev/null || true)"
+fi
+
+# --- resolve the tmux session name (== the pager's session id) --------------
+session="${AGENT_PAGER_TMUX_SESSION:-}"
+if [[ -z "$session" ]]; then
+  tmux_cmd=(tmux)
+  [[ -n "${AGENT_PAGER_TMUX_SOCKET:-}" ]] && tmux_cmd=(tmux -L "${AGENT_PAGER_TMUX_SOCKET}")
+  if [[ -n "${TMUX_PANE:-}" ]]; then
+    session="$("${tmux_cmd[@]}" display-message -p -t "$TMUX_PANE" '#{session_name}' 2>/dev/null || true)"
+  elif [[ -n "${TMUX:-}" ]]; then
+    session="$("${tmux_cmd[@]}" display-message -p '#{session_name}' 2>/dev/null || true)"
+  fi
+fi
+
+if [[ -z "$session" ]]; then
+  echo "agent-pager-notify: no tmux session (set AGENT_PAGER_TMUX_SESSION?)" >&2
+  exit 0
+fi
+
+# --- POST the completion signal (JSON body; also send the session header) ----
+# Build a minimal, safely-escaped JSON object without requiring jq.
+json_escape() { printf '%s' "$1" | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read()))'; }
+body="{\"session\": $(json_escape "$session"), \"message\": $(json_escape "$message")}"
+
+curl -fsS -m 3 \
+  ${token:+-H "Authorization: Bearer ${token}"} \
+  -H "Content-Type: application/json" \
+  -H "X-Agent-Pager-Tmux-Session: ${session}" \
+  -d "$body" \
+  "${url%/}/api/hooks/turn-complete" >/dev/null 2>&1 || true
+
+exit 0

@@ -86,6 +86,10 @@ body {
   padding: 1px 6px;
   margin-left: 4px;
 }
+/* The class's `display` would otherwise override the `hidden` attribute, leaving
+   an orange "0" pill on screen when nothing needs the user. Only show the orange
+   badge when there's actually an attention count. */
+.badge[hidden] { display: none; }
 
 .conn {
   background: var(--error);
@@ -142,6 +146,17 @@ body {
 .dot.error { background: var(--error); }
 .dot.idle, .dot.exited, .dot.unknown { background: var(--idle); }
 
+/* Interactive controls: suppress the mobile double-tap-to-zoom gesture and
+   accidental text selection of button labels. Scoped to buttons and
+   button-like links only — the terminal stays selectable and the composer
+   input stays editable. */
+button, .btn, .term-toggle, .tabs a, .back, .keys-carousel {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+  touch-action: manipulation;
+}
+
 .btn {
   display: block;
   width: 100%;
@@ -160,6 +175,22 @@ body {
 .btn:active { background: var(--accent-press); transform: translateY(1px); }
 .btn.secondary { background: var(--panel-2); color: var(--text); border: 1px solid var(--border); }
 .btn.ghost { background: transparent; color: var(--accent); font-weight: 600; min-height: 40px; text-align: right; }
+.btn.danger { background: var(--error); color: #fff; }
+.btn.danger:active { background: #dc2626; }
+
+/* Shown when a pane is dead (agent process exited) — offers termination. */
+.dead-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  background: var(--panel);
+  border: 1px solid var(--error);
+  border-radius: var(--radius);
+  padding: 12px 14px;
+  margin: 6px 0 14px;
+}
+.dead-banner span { color: var(--muted); font-size: 15px; }
+.dead-banner .btn { margin-bottom: 0; }
 
 .choice-input { color: rgba(255,255,255,0.65); font-weight: 700; margin-right: 8px; }
 
@@ -360,3 +391,45 @@ body {
   z-index: 50;
 }
 .toast.show { opacity: 1; }
+
+/* ---------- notification labeler ---------- */
+.labeler-body { padding-top: 4px; }
+.lab-bar {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 12px; flex-wrap: wrap; margin: 8px 0;
+}
+.lab-pos { color: var(--muted); font-variant-numeric: tabular-nums; }
+.lab-filter {
+  color: var(--muted); font-size: 13px;
+  display: inline-flex; align-items: center; gap: 6px;
+}
+.lab-tags { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 6px 0; }
+.tag {
+  background: var(--panel-2); border: 1px solid var(--border);
+  border-radius: 12px; padding: 2px 10px; font-size: 12px; color: var(--text);
+}
+.verdict { font-weight: 700; font-size: 12px; letter-spacing: .03em; }
+.verdict.yes { color: var(--working); }
+.verdict.no { color: var(--error); }
+.verdict.none { color: var(--muted); }
+.lab-field { margin: 10px 0; }
+.lab-field .k {
+  color: var(--muted); font-size: 11px; text-transform: uppercase;
+  letter-spacing: .05em; margin-bottom: 4px;
+}
+.lab-window {
+  background: #010409; border: 1px solid var(--border); border-radius: 8px;
+  padding: 12px; margin: 0; overflow: auto; max-height: 48vh; white-space: pre;
+  font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.lab-actions { display: flex; gap: 8px; flex-wrap: wrap; margin: 12px 0 8px; }
+.lab-actions .btn { flex: 1 1 auto; margin: 0; }
+.lab-good.on { background: var(--working); border-color: var(--working); color: #04140a; }
+.lab-bad.on { background: var(--error); border-color: var(--error); color: #fff; }
+.lab-note {
+  width: 100%; min-height: var(--tap);
+  background: var(--panel-2); border: 1px solid var(--border);
+  border-radius: 12px; color: var(--text); font-size: 16px; padding: 0 14px;
+}
+.lab-nav { display: flex; justify-content: space-between; gap: 8px; margin-top: 8px; }
+.lab-nav .btn { flex: 1 1 0; text-align: center; }

@@ -67,8 +67,11 @@ class NtfyConfig(BaseModel):
     notify_on_idle: bool = True
     # ntfy priority: min | low | default | high | max.
     priority: str = "high"
-    # Optional URL opened when the notification is tapped (e.g. your Tailscale
-    # HTTPS URL for the PWA). null = no click action.
+    # The PWA's externally-reachable base URL (e.g. your Tailscale HTTPS URL).
+    # When set, each push deep-links to its session: {app_url}/#/session/<id>.
+    app_url: str | None = None
+    # Optional static URL opened when tapped, used only when app_url is unset.
+    # null = no click action.
     click_url: str | None = None
     timeout_s: float = 10.0
 
@@ -82,6 +85,14 @@ class AuditConfig(BaseModel):
 class LoggingConfig(BaseModel):
     level: str = "INFO"
     log_terminal_content: bool = False
+    # Optional JSONL that records the terminal window content at each
+    # notification, for building detector test cases / analyzer training data.
+    # Writes full terminal buffers to disk, so like log_terminal_content it is
+    # off by default; set a path to enable.
+    notification_log: str | None = None
+    # Where the in-app labeler writes its `should_notify` scores (one
+    # self-contained JSONL example per line). Read/written only via the labeler.
+    notification_labels: str = "~/.agent-pager/notification_labels.jsonl"
 
 
 class Config(BaseModel):
@@ -131,8 +142,12 @@ def _apply_env_overrides(cfg: Config) -> Config:
         cfg.ntfy.notify_on_idle = v.strip().lower() in {"1", "true", "yes", "on"}
     if v := env.get("AGENT_PAGER_NTFY_PRIORITY"):
         cfg.ntfy.priority = v
+    if v := env.get("AGENT_PAGER_NTFY_APP_URL"):
+        cfg.ntfy.app_url = v
     if v := env.get("AGENT_PAGER_NTFY_CLICK_URL"):
         cfg.ntfy.click_url = v
+    if v := env.get("AGENT_PAGER_NOTIFICATION_LOG"):
+        cfg.logging.notification_log = v
     return cfg
 
 

@@ -103,9 +103,26 @@ def test_strip_input_box_ignores_prompt_like_message_content():
     assert strip_input_box(text) == text
 
 
-def test_strip_menu_chrome_drops_decision_widget_rules_and_pointer():
+def test_strip_input_box_keeps_menu_options_below_active_row():
+    # A selection menu (AskUserQuestion) has an active row marked with "❯" but
+    # only a blank line above it — not a composer box. Its options must NOT be
+    # deleted, or the phone shows the question with no choices under it.
+    text = (
+        "Where should this go?\n"
+        "\n"
+        "❯ 1. New private GitHub repo\n"
+        "  2. Keep local only\n"
+        "  3. New public GitHub repo\n"
+        "\n"
+        "Enter to select · ↑/↓ to navigate · Esc to cancel"
+    )
+    assert strip_input_box(text) == text
+
+
+def test_strip_menu_chrome_drops_rules_but_keeps_pointer():
     # Mirrors the batch-decision widget: stacked full-width rule lines plus a
-    # "❯" pointer row that strip_input_box doesn't catch mid-buffer.
+    # "❯" pointer row. Rules are chrome and dropped; the pointer is kept because
+    # it shows which option is selected (navigation feedback).
     rule = "─" * 60
     text = (
         "let me lock the two decisions that are yours to make:\n"
@@ -115,9 +132,30 @@ def test_strip_menu_chrome_drops_decision_widget_rules_and_pointer():
     )
     assert strip_menu_chrome(text) == (
         "let me lock the two decisions that are yours to make:\n"
-        " dsp02 IP  ☐ Bundle  ✓ Submit\n"
+        "❯ dsp02 IP  ☐ Bundle  ✓ Submit\n"
         "Which static IP should dsp02 use?"
     )
+
+
+def test_strip_input_box_keeps_full_selection_menu_with_rule_separator():
+    # AskUserQuestion menus put a full-width rule above the last ("Chat about
+    # this") option and end with a nav footer. That rule must not be mistaken for
+    # a composer border — the whole menu, pointer, and footer must survive.
+    rule = "─" * 80
+    text = (
+        "How should I scope the commit?\n"
+        "  1. Two commits\n"
+        "  2. One commit\n"
+        "  5. Type something.\n"
+        f"{rule}\n"
+        "❯ 6. Chat about this\n"
+        "Enter to select · ↑/↓ to navigate · Esc to cancel"
+    )
+    from app.services.ansi import strip_menu_chrome
+    out = strip_menu_chrome(strip_input_box(text))
+    assert "❯ 6. Chat about this" in out
+    assert "to navigate" in out
+    assert rule not in out  # the rule line is still dropped as chrome
 
 
 def test_strip_menu_chrome_keeps_markdown_hr_and_em_dashes():

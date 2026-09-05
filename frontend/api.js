@@ -49,4 +49,12 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ key }),
     }),
+  killSession: (id) =>
+    req(`/api/sessions/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  labelerExamples: () => req("/api/labeler/examples"),
+  labelerLabel: (id, should_notify, note = "") =>
+    req("/api/labeler/label", {
+      method: "POST",
+      body: JSON.stringify({ id, should_notify, note }),
+    }),
 };

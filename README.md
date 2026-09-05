@@ -259,10 +259,68 @@ Once installed, running `codex-pager` or `claude-pager` invokes
 
 Each invocation creates a **new** session (unique `-N` suffix). If you're already
 inside tmux, the wrapper just runs the real binary (you're already persistent).
+It also sets tmux `remain-on-exit on` for the session (a crashed/exited agent
+leaves a readable **dead pane** you can inspect and then
+[terminate](#terminating-a-session), instead of the session silently
+disappearing) and `exit-empty off` on the server (one dead session can't take
+the whole tmux server — and other sessions — down with it).
 
 > Using a dedicated tmux socket? Set `tmux.socket_name` in `config.yaml` **and**
 > export `AGENT_PAGER_TMUX_SOCKET=<name>` before running the wrappers so both see
 > the same server.
+
+---
+
+## Turn-complete notifications (event-driven, agent-agnostic)
+
+By default Agent Pager *infers* when a turn finished by watching the terminal —
+best-effort, and inherently a heuristic (a streaming pause or a running test can
+look like "done"). If your agent can run a command when its turn ends, you can
+skip the guessing and have it tell Agent Pager **exactly** when to page.
+
+The mechanism is deliberately **not tied to any one agent**: a single endpoint
+plus a tiny client script.
+
+- **Endpoint:** `POST /api/hooks/turn-complete` (auth'd like everything else).
+  Identify the session by the `X-Agent-Pager-Tmux-Session` header or a
+  `{"session": "<tmux-session>", "message": "<optional summary>"}` body. It's an
+  **observer** — it only reports completion, it never sends input to a session.
+- **Client:** `agent-pager-notify` (installed by `install-wrappers.sh` into
+  `~/.local/bin`). Run it from inside a paged tmux session; it resolves the
+  session from `$TMUX_PANE`, reads the token, and POSTs. Best-effort by design
+  (3 s timeout, always exits 0), so a down pager never disrupts your agent.
+
+```bash
+agent-pager-notify                      # page "turn complete" for this session
+agent-pager-notify -m "tests passed"    # ...with a summary line
+echo "tests passed" | agent-pager-notify   # summary from stdin
+```
+
+Wire it to whatever "I'm done" signal your agent emits. Examples:
+
+**Claude Code** — add a `Stop` hook (fires once when a turn ends) in
+`~/.claude/settings.json`:
+
+```json
+{
+  "hooks": {
+    "Stop": [
+      { "hooks": [ { "type": "command", "command": "agent-pager-notify" } ] }
+    ]
+  }
+}
+```
+
+**Anything else** — a Codex/other-agent completion hook, a shell alias, a
+Makefile target, a CI step, cron: just call `agent-pager-notify` (optionally with
+`-m`/stdin). Because it keys off the tmux session, the page names the right
+session automatically.
+
+The signal is authoritative: it pages regardless of agent type (even plain
+shells) and suppresses the heuristic idle page for the same screen, so you get
+exactly one page per finished turn. Sessions not running under a paged tmux
+session (no `$TMUX_PANE`) are simply skipped. The heuristic poller stays on as a
+fallback for agents that can't emit a completion signal.
 
 ---
 
@@ -278,7 +336,15 @@ All endpoints require `Authorization: Bearer <token>` when auth is enabled
 | GET  | `/api/attention` | only sessions waiting for input (incl. choices) |
 | POST | `/api/sessions/{id}/input` | `{ "text": "1", "submit": true }` |
 | POST | `/api/sessions/{id}/key` | `{ "key": "Escape" }` (allowlisted keys only) |
+| DELETE | `/api/sessions/{id}` | terminate the tmux session (e.g. to clear a dead pane) |
+| POST | `/api/hooks/turn-complete` | agent-agnostic "a turn finished" signal (see below) |
+| GET  | `/api/labeler/examples` | captured notifications + labels (labeler tool) |
+| POST | `/api/labeler/label` | score a captured notification good/false-alarm |
 | WS   | `/ws`, `/ws/sessions/{id}` | live status/output/interaction events |
+
+`/api/health` also reports `ntfy_enabled`. `GET /api/sessions/{id}` includes a
+`pane_dead` flag when the agent's process has exited but tmux is holding the pane
+open (see [Terminating a session](#terminating-a-session)).
 
 ---
 
@@ -306,7 +372,11 @@ All endpoints require `Authorization: Bearer <token>` when auth is enabled
 ## Detection
 
 1. **Heuristics** (deterministic): numbered menus, yes/no prompts, "press Enter",
-   etc. Extensible via small rules in `app/services/detector.py`.
+   and open-ended agent questions. Extensible via small rules in
+   `app/services/detector.py`. Prompt extraction filters out agent **chrome**
+   (rotating "Tip: …?" hints, spinners/status footers, box-drawing rules) and the
+   **user's own input line** (a `❯`/`›` composer line) so your typed text and UI
+   decoration are never mistaken for the agent's question.
 2. **Local LLM** (optional, off by default): when heuristics are uncertain, the
    stable terminal buffer is sent to an OpenAI-compatible endpoint that returns
    structured JSON (waiting?, summary, choices). Responses are validated before
@@ -325,6 +395,12 @@ All endpoints require `Authorization: Bearer <token>` when auth is enabled
   `working` and its interaction cleared — but the fingerprint is retained. If the
   *same* prompt is still on screen (e.g. a tool that doesn't redraw), it will not
   re-notify; re-detection only fires when the terminal content actually changes.
+- **Turn-complete pages.** When an agent (Claude/Codex only — never a plain
+  shell) finishes a turn and goes quiet with no detected prompt, you get one
+  "turn complete — awaiting input" page (deduped by content, controlled by
+  `ntfy.notify_on_idle`). It is **suppressed when a suggestion was already
+  paged** for the same stop (until you respond) and for a **dead pane** — so you
+  never get two pages for one stop, or a page for an agent that has exited.
 
 ### Push notifications (ntfy)
 
@@ -339,7 +415,9 @@ ntfy:
   topic: agent-pager-26        # pick an unguessable name — it's a shared secret
   priority: high               # min | low | default | high | max
   token: null                  # bearer token for a protected topic
-  click_url: null              # optional URL opened when the push is tapped
+  notify_on_idle: true         # also page on "turn complete" (see above)
+  app_url: null                # PWA base URL for tap-to-open deep links
+  click_url: null              # static fallback URL if app_url is unset
 ```
 
 Subscribe to the same topic in the ntfy app (or `https://ntfy.sh/<topic>`).
@@ -350,8 +428,31 @@ Notes:
   so you get one push per new prompt.
 - The notifier is a pure **observer** — like the LLM analyzer, it never sends
   input to a session. The token is never logged.
+- **Tap-to-open:** set `app_url` to your PWA's externally reachable base (e.g.
+  your Tailscale HTTPS URL) and a tapped push deep-links straight to that
+  session (`{app_url}/#/session/<id>`). `click_url` is a static fallback.
 - On public ntfy.sh the topic name is the only access control; keep it secret or
   self-host with a protected topic + `token`.
+
+> **TLS on intercepting networks.** Push uses the **OS trust store** (via
+> `truststore`), so on a network with a TLS-inspecting proxy whose CA your OS
+> trusts — but Python's bundled `certifi` does not — pushes still verify and
+> succeed (the same trust `curl`/your browser use). Symptom if this ever breaks:
+> `curl https://ntfy.sh` works but the log shows `CERTIFICATE_VERIFY_FAILED`.
+> Verification stays **on**; a trusted Tailscale exit node is a fallback.
+
+---
+
+## Terminating a session
+
+Agent Pager wrappers set tmux `remain-on-exit on`, so when an agent process
+exits (cleanly or by crashing) the pane stays open as a **dead pane** ("Pane is
+dead (status …)") instead of vanishing — you keep the final output. Such a
+session is flagged `pane_dead` in the API, and the phone shows a **Terminate
+session** button in its detail view that calls `DELETE /api/sessions/{id}`
+(`tmux kill-session`, after a confirmation). This is the only way Agent Pager
+kills a session: **explicit and user-initiated** — it never terminates sessions
+automatically or on shutdown.
 
 ---
 

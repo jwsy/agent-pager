@@ -27,8 +27,10 @@ _PANE_FORMAT = _FS.join(
         "#{pane_pid}",
         "#{pane_current_command}",
         "#{pane_current_path}",
+        "#{pane_dead}",
     ]
 )
+_PANE_FIELDS = 7
 
 
 class TmuxError(RuntimeError):
@@ -88,7 +90,7 @@ class TmuxClient:
             if not line:
                 continue
             fields = line.split(_FS)
-            if len(fields) != 6:
+            if len(fields) != _PANE_FIELDS:
                 continue
             panes.append(
                 PaneInfo(
@@ -98,6 +100,7 @@ class TmuxClient:
                     pane_pid=fields[3],
                     pane_current_command=fields[4],
                     pane_current_path=fields[5],
+                    pane_dead=fields[6] == "1",
                 )
             )
         return panes
@@ -134,6 +137,14 @@ class TmuxClient:
     def submit(self, target: str) -> None:
         """Press Enter."""
         self.send_key(target, "Enter")
+
+    def set_option(self, target: str, name: str, value: str) -> None:
+        """Set a tmux option on a target (e.g. a session user option `@ap_alert`).
+
+        Used only for display metadata (never to send input). Argument list, no
+        shell; `name` is a fixed literal from our own code, never user content.
+        """
+        self._run(["set-option", "-t", target, name, value])
 
     # -- lifecycle (used by tests and the wrappers' fallbacks) -------------
 

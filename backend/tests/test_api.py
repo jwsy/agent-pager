@@ -145,3 +145,16 @@ def test_auth_required():
         assert ok.status_code == 200
         # health stays open
         assert c.get("/api/health").status_code == 200
+
+
+def test_kill_session_reaches_tmux_and_removes(client):
+    r = client.delete("/api/sessions/codex-my-api-a1b2c3")
+    assert r.status_code == 202
+    assert client._tmux.killed == ["codex-my-api-a1b2c3"]
+    # Session is dropped from the manager immediately.
+    assert client._mgr.get_session("codex-my-api-a1b2c3") is None
+    assert client.get("/api/sessions/codex-my-api-a1b2c3").status_code == 404
+
+
+def test_kill_missing_session_404(client):
+    assert client.delete("/api/sessions/nope").status_code == 404

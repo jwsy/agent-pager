@@ -9,7 +9,7 @@
 // content hash here, so we use the release date by convention. You only need to
 // bump when you change the SHELL list or want to purge stale offline copies —
 // network-first already serves fresh files whenever you're online.
-const VERSION = "2026-08-29";
+const VERSION = "2026-09-04a";
 const CACHE = `agent-pager-${VERSION}`;
 const SHELL = [
   "/",

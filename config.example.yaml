@@ -48,7 +48,9 @@ ntfy:
   notify_on_idle: true           # also page when an agent finishes a turn and goes
                                  # idle awaiting input (agents only; shells never fire)
   priority: high                 # min | low | default | high | max
-  click_url: null                # optional URL opened when the push is tapped
+  app_url: null                  # PWA base URL (e.g. your Tailscale HTTPS URL);
+                                 # pushes then deep-link to {app_url}/#/session/<id>
+  click_url: null                # static tap URL, used only when app_url is unset
   timeout_s: 10
 
 audit:
@@ -60,6 +62,15 @@ logging:
   level: INFO
   # Never logs secrets. Terminal buffers are logged as metadata only unless this is true.
   log_terminal_content: false
+  # Optional: append the terminal window content (and detector verdict) to this
+  # JSONL every time a notification fires — handy for building detector test
+  # cases / analyzer training data. Writes full terminal buffers to disk, so it
+  # is off by default. Set a path to enable, e.g. ~/.agent-pager/notifications.jsonl
+  # (override with env below). Score rows in-app via ⚙ Settings → Notification
+  # labeler.
+  notification_log: null
+  # Where the in-app labeler writes its good/false-alarm scores (JSONL).
+  notification_labels: ~/.agent-pager/notification_labels.jsonl
 
 # Environment variable overrides:
 #   AGENT_PAGER_CONFIG        path to this file
@@ -78,4 +89,6 @@ logging:
 #   AGENT_PAGER_NTFY_TOKEN    ntfy.token
 #   AGENT_PAGER_NTFY_ON_IDLE  "true"/"false"
 #   AGENT_PAGER_NTFY_PRIORITY ntfy.priority
+#   AGENT_PAGER_NTFY_APP_URL  ntfy.app_url
 #   AGENT_PAGER_NTFY_CLICK_URL ntfy.click_url
+#   AGENT_PAGER_NOTIFICATION_LOG logging.notification_log

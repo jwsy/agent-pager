@@ -12,6 +12,7 @@ Disabled by default; see `NtfyConfig`.
 from __future__ import annotations
 
 import logging
+from urllib.parse import quote
 
 import httpx
 
@@ -30,6 +31,23 @@ def _ascii(text: str) -> str:
     return text.encode("ascii", "replace").decode("ascii")
 
 
+# Box-drawing glyphs that make up widget borders / horizontal rules. A line that
+# is nothing but these is chrome, not a message — on a phone one long rule wraps
+# into many lines, so we drop such lines to never send a push that's "just lines".
+_SEP_CHARS = frozenset("─━═╌╍┄┅┈┉╭╮╰╯┌┐└┘├┤┬┴┼│┃║╔╗╚╝╠╣╦╩╬▁▔")
+
+
+def _clean(text: str) -> str:
+    """Strip pure box-drawing / horizontal-rule lines from notification text."""
+    kept = []
+    for ln in text.split("\n"):
+        compact = ln.strip().replace(" ", "")
+        if compact and all(c in _SEP_CHARS for c in compact):
+            continue
+        kept.append(ln)
+    return "\n".join(kept).strip()
+
+
 class NtfyNotifier:
     def __init__(self, cfg: NtfyConfig, client: httpx.AsyncClient | None = None) -> None:
         self._cfg = cfg
@@ -38,6 +56,19 @@ class NtfyNotifier:
     @property
     def enabled(self) -> bool:
         return self._cfg.enabled and bool(self._cfg.topic)
+
+    def _click(self, session: AgentSession) -> str | None:
+        """A tap target for the push: deep-link to this session in the PWA.
+
+        Uses `app_url` (the PWA's externally-reachable base) to build
+        `{app_url}/#/session/<id>`, matching the frontend hash route so the phone
+        opens straight to that session. Falls back to a static `click_url` if set,
+        else no click action.
+        """
+        if self._cfg.app_url:
+            base = self._cfg.app_url.rstrip("/")
+            return f"{base}/#/session/{quote(session.id, safe='')}"
+        return self._cfg.click_url or None
 
     async def notify(self, session: AgentSession, interaction: Interaction) -> bool:
         """Send an interaction (prompt/menu) notification.
@@ -90,7 +121,7 @@ class NtfyNotifier:
         title = _ascii(f"{repo} ({session.agent_type.value}) needs input")[:_MAX_TITLE]
 
         lines: list[str] = []
-        msg = interaction.summary or interaction.prompt or "Waiting for input."
+        msg = _clean(interaction.summary or interaction.prompt or "") or "Waiting for input."
         lines.append(msg)
         if interaction.choices:
             lines.append("")
@@ -103,8 +134,9 @@ class NtfyNotifier:
             "Priority": self._cfg.priority,
             "Tags": _ascii(f"robot,{session.agent_type.value}"),
         }
-        if self._cfg.click_url:
-            headers["Click"] = self._cfg.click_url
+        click = self._click(session)
+        if click:
+            headers["Click"] = click
         if self._cfg.token:
             headers["Authorization"] = f"Bearer {self._cfg.token}"
         return title, body, headers
@@ -112,15 +144,16 @@ class NtfyNotifier:
     def _render_idle(self, session: AgentSession) -> tuple[str, str, dict[str, str]]:
         repo = session.repo_name or session.id
         title = _ascii(f"{repo} ({session.agent_type.value}) finished")[:_MAX_TITLE]
-        body = (session.summary or "Turn complete — awaiting your input.")[:_MAX_BODY]
+        body = (_clean(session.summary or "") or "Turn complete — awaiting your input.")[:_MAX_BODY]
 
         headers: dict[str, str] = {
             "Title": title,
             "Priority": self._cfg.priority,
             "Tags": _ascii(f"white_check_mark,{session.agent_type.value}"),
         }
-        if self._cfg.click_url:
-            headers["Click"] = self._cfg.click_url
+        click = self._click(session)
+        if click:
+            headers["Click"] = click
         if self._cfg.token:
             headers["Authorization"] = f"Bearer {self._cfg.token}"
         return title, body, headers

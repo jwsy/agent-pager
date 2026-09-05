@@ -16,6 +16,8 @@ from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from .api import hooks as hooks_api
+from .api import labeler as labeler_api
 from .api import sessions as sessions_api
 from .api import websocket as ws_api
 from .audit import AuditLog
@@ -23,6 +25,7 @@ from .config import Config, ensure_token, load_config
 from .events import EventBus
 from .logging_setup import setup_logging
 from .services.analyzer import LocalAnalyzer
+from .services.label_store import LabelStore
 from .services.notifier import NtfyNotifier
 from .services.session_manager import SessionManager
 from .services.tmux import TmuxClient
@@ -71,8 +74,13 @@ def build_app(
     app.state.auth_token = token
     app.state.session_manager = manager
     app.state.event_bus = events
+    app.state.label_store = LabelStore(
+        cfg.logging.notification_log, cfg.logging.notification_labels
+    )
 
     app.include_router(sessions_api.router)
+    app.include_router(labeler_api.router)
+    app.include_router(hooks_api.router)
     app.include_router(ws_api.router)
 
     @app.get("/api/health")
