@@ -192,6 +192,8 @@ button, .btn, .term-toggle, .tabs a, .back, .keys-carousel {
 .dead-banner span { color: var(--muted); font-size: 15px; }
 .dead-banner .btn { margin-bottom: 0; }
 
+.term-toggle.restart { padding: 5px 10px; font-size: 14px; line-height: 1; }
+
 .choice-input { color: rgba(255,255,255,0.65); font-weight: 700; margin-right: 8px; }
 
 .list-row {

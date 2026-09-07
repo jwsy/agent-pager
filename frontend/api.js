@@ -51,6 +51,8 @@ export const api = {
     }),
   killSession: (id) =>
     req(`/api/sessions/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  restartSession: (id) =>
+    req(`/api/sessions/${encodeURIComponent(id)}/restart`, { method: "POST" }),
   labelerExamples: () => req("/api/labeler/examples"),
   labelerLabel: (id, should_notify, note = "") =>
     req("/api/labeler/label", {

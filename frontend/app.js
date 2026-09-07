@@ -112,6 +112,21 @@ async function killSession(id) {
   } catch (e) { handleError(e); }
 }
 
+async function restartSession(id) {
+  // Explicit control action: stops the agent process and relaunches it in the
+  // same tmux session with `--continue`, so an updated binary is picked up with
+  // history intact. Not destructive to the session, but confirm since it kills
+  // the running process (any in-flight turn is lost).
+  if (!confirm("Restart the agent and resume the conversation? The current process is stopped and relaunched with history intact.")) return;
+  try {
+    await api.restartSession(id);
+    toast("Restarting & resuming…");
+  } catch (e) {
+    if (e && e.status === 400) toast("Restart not supported for this agent");
+    else handleError(e);
+  }
+}
+
 function handleError(e) {
   if (e && e.status === 401) { location.hash = "#/settings"; toast("Enter your access token"); }
   else toast("Request failed");
@@ -326,22 +341,39 @@ async function renderDetail(id) {
     if (!termPaused) flushTerminal(term);  // catch up on resume
   });
 
+  // Small restart pill next to Pause: relaunch the agent in place (resume with
+  // history) so a freshly-updated binary is picked up. Live sessions only — a
+  // dead pane offers the same action in its banner. Claude-only for now.
+  const canRestart = d.agent_type === "claude";
+  const restartBtn = !d.pane_dead && canRestart
+    ? el("button", {
+        class: "term-toggle restart",
+        title: "Restart the agent and resume the conversation",
+        onclick: () => restartSession(id),
+      }, "↻")
+    : null;
+
   const title = `${agentLabel(d.agent_type)}${d.repo_name ? " · " + d.repo_name : ""}`;
   frag.append(el("div", { class: "detail-bar" }, [
     el("a", { class: "back", href: "#/sessions", "aria-label": "Back" }, "‹"),
     el("span", { class: `dot ${d.status}` }),
     el("span", { class: "agent", text: title }),
     el("span", { class: `status-line ${d.status}`, text: statusText(d.status) }),
+    restartBtn,
     pauseBtn,
   ]));
   // The header message is the current prompt — only meaningful while waiting.
   // Once a session goes idle/working, a leftover prompt is stale, so drop it.
   if (d.status === "waiting" && d.summary) frag.append(el("div", { class: "msg", text: d.summary }));
 
-  // A dead pane means the agent process exited; offer to terminate the session.
+  // A dead pane means the agent process exited; offer to restart (resume with
+  // history, for agents that support it) or terminate the session.
   if (d.pane_dead) {
     frag.append(el("div", { class: "dead-banner" }, [
       el("span", { text: "The agent process has exited." }),
+      canRestart
+        ? el("button", { class: "btn", onclick: () => restartSession(id) }, "↻ Restart & resume")
+        : null,
       el("button", { class: "btn danger", onclick: () => killSession(id) }, "Terminate session"),
     ]));
   }

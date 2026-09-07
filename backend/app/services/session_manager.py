@@ -39,6 +39,21 @@ _ERROR_RE = re.compile(
     re.M,
 )
 
+# Agent-aware resume commands for the explicit restart action. Restarting re-execs
+# the agent in the same tmux pane so a freshly-updated binary is picked up with the
+# conversation intact. The command is run via the tmux server's shell, so the bare
+# binary name must be on its PATH (it is, since the wrapper launched from that PATH).
+# Only agents with a first-class resume flag we can drive appear here; others are
+# rejected (see restart_session). Keep this agent-neutral — agent specifics live
+# here, not in the endpoint. Codex is intentionally omitted until verified.
+_RESUME_COMMANDS: dict[AgentType, str] = {
+    AgentType.claude: "claude --continue",
+}
+
+
+class UnsupportedRestartError(RuntimeError):
+    """No known resume command for this agent type."""
+
 
 def _hash(text: str) -> str:
     return hashlib.sha1(text.encode("utf-8")).hexdigest()
@@ -168,6 +183,41 @@ class SessionManager:
         self._audit.record(session_id, "kill", session.tmux_session, source)
         log.info("session %s killed via %s", session_id, source)
         await self._mark_exited(session_id)
+
+    async def restart_session(self, session_id: str, source: str) -> None:
+        """Restart the agent in place, resuming its conversation.
+
+        Explicit, user-initiated (like `kill_session`): kills the process in the
+        pane and reruns the agent's resume command in the SAME tmux session/pane
+        via `respawn-pane`, so the session survives and a freshly-updated binary
+        is picked up with history intact. Observer semantics hold — this is a
+        deliberate control action, never LLM/notifier driven, and it never sends
+        input into the agent.
+        """
+        session = self._require(session_id)
+        command = _RESUME_COMMANDS.get(session.agent_type)
+        if command is None:
+            raise UnsupportedRestartError(
+                f"restart/resume is not supported for agent type '{session.agent_type.value}'"
+            )
+        await asyncio.to_thread(
+            self._tmux.respawn_pane, session.target, command, session.cwd
+        )
+        self._audit.record(session_id, "restart", command, source)
+        log.info("session %s restarted (%s) via %s", session_id, command, source)
+        # The pane is live again. Clear the dead flag and reset per-session
+        # bookkeeping so the next poll re-captures from scratch: last_hash="" makes
+        # the next capture a "first capture", which seeds the idle-dedup and so
+        # won't spuriously page for whatever the resumed agent first prints.
+        session.pane_dead = False
+        track = self._track.get(session_id)
+        if track is not None:
+            track.last_hash = ""
+            track.analyzed_hash = ""
+            track.alerted_fingerprint = ""
+            track.interaction_alerted = False
+        session.interaction = None
+        await self._set_status(session, SessionStatus.working)
 
     async def notify_turn_complete(
         self, session_id: str, message: str | None, source: str

@@ -230,6 +230,53 @@ real binary. The wrapper should preserve arguments exactly (`codex-pager --help`
 
 If the matching session already exists, invoking codex again should attach to it rather than launch a second agent. Provide a way to intentionally create another session later, but this is not necessary for the first MVP.
 
+### 6.5 Restart & Resume (Design Rationale)
+
+Coding agents (Claude Code especially) ship updates frequently. Operators want to
+adopt a freshly-installed binary — or recover a crashed one — **without losing the
+conversation** and without walking back to the workstation. "Restart & resume"
+(`POST /api/sessions/{id}/restart`) is the control action that serves this.
+
+**Why `respawn-pane`, not kill-and-recreate.** The obvious implementation —
+`kill-session` then a fresh `new-session` — is rejected because it violates the
+project's first invariant (*tmux is the source of truth; Agent Pager must never be
+required for a session to survive, and DELETE is the only path that kills a
+session*). It would also change the session name/identity, orphan the poller's
+in-memory tracking, and drop scrollback. Instead the feature uses tmux's built-in
+`respawn-pane -k`, which kills only the **process running in the pane** and
+re-execs a new command *in the same pane*. The session, window, pane, and name
+all survive; the poller keeps tracking the same `session_id`; scrollback is
+preserved. So restart replaces a *process*, never a *session* — it is not a second
+way to kill a session, and invariant #1 holds unchanged. (This also mirrors how
+the wrappers' `remain-on-exit on` already leaves an inspectable **dead pane** when
+an agent exits; restart is the natural "bring that pane back to life" companion to
+the Terminate button.)
+
+**Why resume is agent-aware.** A bare `respawn-pane` reruns the pane's *original*
+command, which would start the agent **fresh, not resumed**. To resume the
+conversation the backend must supply the agent's own resume invocation
+(Claude → `claude --continue`). That knowledge is agent-specific, so it lives in a
+single mapping (`_RESUME_COMMANDS` in `session_manager.py`), not in the endpoint —
+keeping the endpoint agent-neutral and making new agents a one-line addition.
+Agents with no known resume command are rejected with **400** rather than guessed
+at. Only Claude is wired up initially; Codex is deliberately omitted until its
+resume flow can be verified on a machine that has it.
+
+**Observer semantics are preserved.** Like Terminate (DELETE), restart is an
+**explicit, user-initiated** control action: it is never triggered by the
+detector, the analyzer, or the notifier, and it never injects input into the
+agent. It is not part of the LLM/notification observer chain at all — it is
+operator tooling. The mobile UI therefore confirms before firing (the running
+process is stopped, so any in-flight turn is lost) and exposes it only as a
+deliberate tap: a small **↻** control beside Pause on a live session, and a
+**Restart & resume** button in the dead-pane banner.
+
+**Operational assumption.** `respawn-pane` runs the resume command through the
+tmux server's shell, so the agent binary must be resolvable on that server's
+`PATH`. In practice it is, because the `-pager` wrapper launched the session from
+a shell where the binary was on `PATH`. An agent reachable only by absolute path
+(not on `PATH`) is the known edge case where a respawn would fail to start.
+
 ---
 
 ## 7. tmux Integration
@@ -395,6 +442,14 @@ agent-pager/
 ```
 
 Allow only supported keys.
+
+**Restart & resume** — `POST /api/sessions/{id}/restart` — restart the agent in
+place and resume its conversation. Kills the pane's *process* and re-execs the
+agent in the **same** tmux session/pane (`tmux respawn-pane -k`) with an
+agent-aware resume command (Claude → `claude --continue`) so a freshly-updated
+binary is picked up with history intact. Explicit and user-initiated (like
+terminate); it does not kill the session and never sends input. Agents without a
+known resume command return 400.
 
 **Attention queue** — `GET /api/attention` — return only sessions currently classified as requiring user input. The primary mobile UX should revolve around an inbox rather than a list of terminals.
 

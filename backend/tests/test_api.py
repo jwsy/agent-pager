@@ -158,3 +158,47 @@ def test_kill_session_reaches_tmux_and_removes(client):
 
 def test_kill_missing_session_404(client):
     assert client.delete("/api/sessions/nope").status_code == 404
+
+
+# ---- restart & resume ----
+
+def _seed_claude(mgr: SessionManager, dead: bool = False) -> AgentSession:
+    s = AgentSession(
+        id="claude-web-d4e5f6",
+        agent_type=AgentType.claude,
+        tmux_session="claude-web-d4e5f6",
+        tmux_window="0",
+        tmux_pane="0",
+        cwd="/Users/x/web",
+        repo_name="web",
+        status=SessionStatus.exited if dead else SessionStatus.working,
+        pane_dead=dead,
+    )
+    mgr._sessions[s.id] = s
+    mgr._track[s.id] = _Track()
+    return s
+
+
+def test_restart_claude_respawns_pane(client):
+    _seed_claude(client._mgr, dead=True)
+    r = client.post("/api/sessions/claude-web-d4e5f6/restart")
+    assert r.status_code == 202
+    assert client._tmux.respawned == [
+        ("claude-web-d4e5f6:0.0", "claude --continue", "/Users/x/web")
+    ]
+    # Session survives, no longer dead, and back to working.
+    s = client._mgr.get_session("claude-web-d4e5f6")
+    assert s is not None
+    assert s.pane_dead is False
+    assert s.status == SessionStatus.working
+
+
+def test_restart_unsupported_agent_400(client):
+    # The seeded fixture session is codex — no known resume command.
+    r = client.post("/api/sessions/codex-my-api-a1b2c3/restart")
+    assert r.status_code == 400
+    assert client._tmux.respawned == []
+
+
+def test_restart_missing_session_404(client):
+    assert client.post("/api/sessions/nope/restart").status_code == 404

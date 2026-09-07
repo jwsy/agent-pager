@@ -36,6 +36,7 @@ class FakeTmux:
         self.sent_keys: list[tuple[str, str]] = []
         self.options: dict[tuple[str, str], str] = {}
         self.killed: list[str] = []
+        self.respawned: list[tuple[str, str, str | None]] = []
 
     def available(self) -> bool:
         return True
@@ -59,6 +60,9 @@ class FakeTmux:
 
     def kill_session(self, name: str) -> None:
         self.killed.append(name)
+
+    def respawn_pane(self, target: str, command: str, cwd: str | None = None) -> None:
+        self.respawned.append((target, command, cwd))
 
 
 @pytest.fixture

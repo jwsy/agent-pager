@@ -336,6 +336,7 @@ All endpoints require `Authorization: Bearer <token>` when auth is enabled
 | GET  | `/api/attention` | only sessions waiting for input (incl. choices) |
 | POST | `/api/sessions/{id}/input` | `{ "text": "1", "submit": true }` |
 | POST | `/api/sessions/{id}/key` | `{ "key": "Escape" }` (allowlisted keys only) |
+| POST | `/api/sessions/{id}/restart` | restart the agent in place & resume its conversation (agent-aware) |
 | DELETE | `/api/sessions/{id}` | terminate the tmux session (e.g. to clear a dead pane) |
 | POST | `/api/hooks/turn-complete` | agent-agnostic "a turn finished" signal (see below) |
 | GET  | `/api/labeler/examples` | captured notifications + labels (labeler tool) |
@@ -453,6 +454,39 @@ session** button in its detail view that calls `DELETE /api/sessions/{id}`
 (`tmux kill-session`, after a confirmation). This is the only way Agent Pager
 kills a session: **explicit and user-initiated** — it never terminates sessions
 automatically or on shutdown.
+
+---
+
+## Restarting & resuming a session
+
+Coding agents ship updates often, and sometimes you just want to pick up a
+freshly-installed binary without losing your place. **Restart & resume** does
+exactly that: it stops the agent process and relaunches it **in the same tmux
+pane**, resuming the conversation with history intact.
+
+- **Phone:** in a session's detail view, tap the small **↻** button next to
+  Pause (live sessions), or the **↻ Restart & resume** button in the dead-pane
+  banner (after the agent has exited). Both ask for confirmation first — the
+  running process is stopped, so any in-flight turn is lost.
+- **Endpoint:** `POST /api/sessions/{id}/restart` (auth'd like everything else).
+  Under the hood it runs `tmux respawn-pane -k` with an **agent-aware resume
+  command** — Claude → `claude --continue`. Agents without a known resume
+  command return **400**; the resume-command map lives in
+  `session_manager.py` (`_RESUME_COMMANDS`).
+
+This does **not** kill the tmux session — the session name, window, and pane all
+survive, and the poller keeps tracking the same session. Only the pane's
+*process* is replaced. Like Terminate, it is an **explicit, user-initiated**
+control action: never LLM- or notifier-driven, and it never sends input into the
+agent.
+
+> The resume command runs via the tmux server's shell, so the agent binary must
+> be on that server's `PATH` (it is, since the wrapper launched from there). If
+> Claude isn't on `PATH` — e.g. it's only reachable by an absolute path — the
+> respawned pane will fail to find it.
+
+Currently only Claude Code is supported; Codex is intentionally omitted until its
+resume flow is verified.
 
 ---
 

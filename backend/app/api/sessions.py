@@ -13,7 +13,7 @@ from ..models import (
 )
 from ..security.auth import require_auth
 from ..services.keys import InvalidKeyError
-from ..services.session_manager import SessionManager
+from ..services.session_manager import SessionManager, UnsupportedRestartError
 
 router = APIRouter(prefix="/api", dependencies=[Depends(require_auth)])
 
@@ -51,6 +51,24 @@ async def kill_session(session_id: str, request: Request) -> dict:
         await mgr.kill_session(session_id, source="api")
     except KeyError:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="session not found")
+    return {"ok": True}
+
+
+@router.post("/sessions/{session_id}/restart", status_code=status.HTTP_202_ACCEPTED)
+async def restart_session(session_id: str, request: Request) -> dict:
+    """Restart the agent in place and resume its conversation (agent-aware).
+
+    Explicit control action (like DELETE): re-execs the agent in the same tmux
+    session so a freshly-updated binary is picked up with history intact. Rejects
+    agents without a known resume command (400).
+    """
+    mgr = _manager(request)
+    try:
+        await mgr.restart_session(session_id, source="api")
+    except KeyError:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="session not found")
+    except UnsupportedRestartError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
     return {"ok": True}
 
 

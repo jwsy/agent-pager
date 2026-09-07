@@ -110,6 +110,16 @@ backend/tests/       pytest (unit + real-tmux integration on an isolated socket)
 - `build_app(...)` is injectable (`tmux=`, `manager=`, `start_poller=False`) for
   tests — use that instead of monkeypatching internals. See `tests/conftest.py`
   (`FakeTmux`) and `tests/test_api.py`.
+- **Restart & resume** (`SessionManager.restart_session`, via
+  `POST /api/sessions/{id}/restart`) re-execs the agent in the *same* tmux pane
+  with `respawn-pane -k` so a freshly-updated binary is picked up with history
+  intact. It does **not** violate invariant #1: it kills the pane's *process*,
+  not the tmux session (name/window/pane survive; the poller keeps tracking it).
+  It's an explicit, user-initiated control action (like DELETE) — never
+  LLM/notifier driven, never sends input. The resume command is agent-aware
+  (`_RESUME_COMMANDS`; Claude → `claude --continue`); unknown agents get a 400.
+  Keep the mapping here, not in the endpoint. Tests: `tests/test_api.py`
+  (`test_restart_*`).
 - Detection is debounced: only analyze output stable for `quiet_period_ms`, skip
   re-analysis when the excerpt hash is unchanged, and dedupe alerts by
   interaction fingerprint (`session_id + normalized_prompt + choice inputs`).

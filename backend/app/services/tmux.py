@@ -158,3 +158,18 @@ class TmuxClient:
 
     def kill_session(self, name: str) -> None:
         self._run(["kill-session", "-t", name], check=False)
+
+    def respawn_pane(self, target: str, command: str, cwd: str | None = None) -> None:
+        """Kill whatever runs in a pane and rerun `command` in the SAME pane.
+
+        Used only by the explicit, user-initiated restart action. `-k` kills the
+        running (or already-dead) pane's process first, then tmux re-execs the
+        pane with `command` — the tmux session/window/pane (and its name) all
+        survive, so the poller keeps tracking the same session. `command` is a
+        fixed, agent-derived string from our own code, never raw user content.
+        """
+        args = ["respawn-pane", "-k", "-t", target]
+        if cwd:
+            args += ["-c", cwd]
+        args.append(command)
+        self._run(args)
