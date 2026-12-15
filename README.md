@@ -9,6 +9,7 @@ AI-provider credentials on the phone.
 The workstation stays the only machine authenticated to Codex / Claude / etc.
 The phone is just a remote control.
 
+<img width="603" height="1311" alt="Agent Pager Screenshot 0821-1554" src="https://github.com/user-attachments/assets/96e6aa5d-d8e8-4220-bfc2-657e3cd5d6de" />
 ---
 
 ## Architecture
